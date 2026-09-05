@@ -55,8 +55,16 @@ MAX_DECOMPRESSED_BYTES = 4096
 MAX_EXPANSION_RATIO = 20
 DOMAIN_PREFIX = b"VTR-DATA-v1:"
 NONCE_SIZE = 24
-COUNTER_WINDOW_BACK = 50
-COUNTER_WINDOW_FORWARD = 100
+# COUNTER_WINDOW_BACK y COUNTER_WINDOW_FORWARD derivados de parámetros de canal
+# SF9/BW125kHz/1% duty cycle — sesión RF en vivo exclusivamente.
+# ReplayWindow NO aplica al escenario sneakernet (ver VTR-ARCH-DECISIONS-001 Q-02).
+# Inter-frame gap: 110.7s.
+# BACK=5: tolera hasta 5 retransmisiones legítimas (~9.2 min de retraso)
+# FORWARD=10: tolera clock drift menor entre nodos en sesión activa (~18.4 min)
+# Valores originales (50/100) aceptaban 92/184 min — irrazonable para sesión en vivo.
+# Detectado como VS-007 en auditoría 2026-09-04 (vtr-research-future).
+COUNTER_WINDOW_BACK = 5
+COUNTER_WINDOW_FORWARD = 10
 
 DEFAULT_COUNTER_DB = Path("/var/lib/vtr-continuity/nonce_counter.db")
 
