@@ -58,7 +58,12 @@ PAYLOAD_MAX = FRAME_SIZE - HEADER_SIZE
 MIN_PAYLOAD_SIZE = 64
 MAX_PAYLOAD_SIZE = PAYLOAD_MAX
 MAX_FRAGMENTS = 255
-DEFAULT_BUNDLE_TIMEOUT = 300.0
+# DEFAULT_BUNDLE_TIMEOUT derivado de parámetros de canal SF9/BW125kHz/1% duty cycle.
+# Inter-frame gap mínimo: 110.7s. Bundle típico OT/ICS (500 bytes, 3 frags):
+# tiempo mínimo de recepción 332s. Factor 2x de margen -> 665s mínimo.
+# 900s cubre bundles de hasta ~800 bytes con margen operacional.
+# Detectado como VS-008 en auditoría 2026-09-04 (vtr-research-future).
+DEFAULT_BUNDLE_TIMEOUT = 900.0
 DEFAULT_GHOST_BASE_INTERVAL = 2.0
 DEFAULT_GHOST_JITTER_MAX = 2.0
 
