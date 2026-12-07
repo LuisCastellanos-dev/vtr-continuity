@@ -1,6 +1,6 @@
 # VTR-CONT-BCAST-000 — Trazabilidad: difusión unidireccional sobre Continuity
 
-Estado: P0 (trazabilidad) + P1 y P1-bis (pruebas de brecha) · Base: commit `fc99a1f` · Fecha: 2026-12-06
+Estado: H1–H5 y FEC implementados y medidos por audio; brechas abiertas G9, G14, G18 (y G15/G16 en v1) · Inicio: commit `fc99a1f`, 2026-12-06 · Actualizado: 2026-12-07
 
 ## 1. Origen y objetivo
 
@@ -10,7 +10,7 @@ Objetivo: que un bundle `.vtrc` pueda distribuirse por un canal **unidireccional
 
 Pregunta de investigación: ¿es posible preservar la integridad, autenticidad y protección contra repetición de objetos operacionales por canales unidireccionales, intermitentes y con pérdidas, sin depender de conectividad IP?
 
-Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen con código real.
+Clasificación: implementado y medido por audio en la terminal de referencia (H1–H5, FEC); sin prueba de radio real todavía.
 
 ## 2. Lo que ya existe (leído en `fc99a1f`)
 
@@ -24,7 +24,7 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 | Custodia | `core/custody_manager.py`: `PENDING`, `ACKED`, `FAILED`, `TRANSFER` |
 | DTN | `rf_config.yaml` declara Bundle Protocol v7 (RFC 9171) |
 
-`BundleFragmenter`, `FragmentStore` y `CounterVerificationStore` hoy solo se usan en pruebas: no hay una cadena de producción emisión → fragmentación → recepción → verificación.
+`BundleFragmenter`, `FragmentStore` y `CounterVerificationStore` hoy solo se usan en pruebas: no hay una cadena de producción emisión → fragmentación → recepción → verificación. *(Al inicio de esta línea. Desde H4 la cadena existe en `core/broadcast.py`: emisión → manifiesto firmado → FEC → recepción → verificación → antirreplay.)*
 
 ## 3. Brechas
 

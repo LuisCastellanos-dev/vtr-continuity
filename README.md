@@ -1,20 +1,132 @@
-# VTR Continuity — Estado del Proyecto v0.5.0
+# VTR Continuity
 
-> **Estado en GitHub (rama `main`):** 10 de 10 propuestas de la fase
+Capa de continuidad de comunicación para entornos OT/ICS bajo condiciones
+adversas: pérdida de conectividad IP, enlaces intermitentes con pérdidas e
+infraestructura hostil. El objetivo es que un objeto operacional llegue a
+su destino **íntegro, auténtico, sin repetición y, cuando hace falta,
+confidencial**, aunque el canal sea unidireccional.
+
+## Estado actual (diciembre de 2026)
+
+La radio es el transporte principal: un **carrusel de difusión
+unidireccional** (sin sesión ni canal de retorno) que se repite hasta que
+cada receptor completa el objeto. La USB (`.vtrc` v1, Q-02) queda como
+transporte auxiliar de recuperación offline, congelado: se mantiene con sus
+pruebas, sin funciones nuevas.
+
+| Capacidad | Módulo | Estado |
+|---|---|---|
+| Antirreplay persistente compartido por difusión y enlace en vivo | `core/replay_state.py` | Implementado (H1) |
+| Firma de frames en vivo sobre contador y contexto | `core/crypto_transport.py` | Implementado (H2) |
+| Formato `.vtrc` v2, firma híbrida Ed25519 + ML-DSA-65 (FIPS 204) | `crypto_layer/vtrc_v2.py` | Implementado (H3) |
+| Manifiesto firmado y receptor de difusión | `core/broadcast.py` | Implementado (H4) |
+| FEC RaptorQ (RFC 6330) en datos y manifiesto | `core/broadcast.py` | Implementado |
+| Sobre cifrado X25519 + ML-KEM-768 (FIPS 203) para destinatarios conocidos | `crypto_layer/envelope.py` | Implementado (H5) |
+| Cadena completa por audio (minimodem, sin emisión de radio) | `scripts/audio_carousel.py` | Medido |
+
+**Medido en la terminal de referencia** (objeto de 4 KiB, Bell 202 a
+1 200 baud, audio WAV, sin emisión de radio): entrega con SHA-256
+verificado; con 10 % de frames perdidos y FEC, tiempo medio a la entrega de
+128.4 s en 10 semillas (216.2 s sin FEC). Un destinatario cifrado agrega
+1 212 B. Las cifras completas y su procedencia están en
+`docs/VTR-CONT-BCAST-000.md`.
+
+**Todavía no es una prueba de radio.** Falta transmitir por un radio real,
+y antes verificar las disposiciones del IFT aplicables a la banda de
+902–928 MHz.
+
+### Brechas abiertas
+
+| ID | Brecha | Estado |
+|---|---|---|
+| G9 | El receptor de difusión acepta un solo emisor | Abierta |
+| G14 | Un mismo objeto puede aceptarse por USB y por radio | Abierta; requisito antes de usar ambos en un receptor |
+| G15, G16 | Metadatos maleables y contador ≥ 2⁶³ en `.vtrc` v1 | Cerradas en v2; abiertas en v1 (congelado) |
+| G18 | El ACK de custodia no está autenticado | Abierta; custodia avanzada diferida |
+| — | Vincular llaves de destinatario a `DeviceRegistry` | Pendiente |
+| — | Distribuir la llave de grupo de `CryptoTransport` con ML-KEM | Pendiente |
+
+Las 8 pruebas `xfail(strict=True)` de la suite corresponden a G15 y G16 en
+v1 y a G3 y G7 en `FragmentStore`, que el camino de difusión ya no usa.
+G9, G14 y G18 todavía no tienen prueba de brecha. Trazabilidad completa en
+`docs/VTR-CONT-BCAST-000.md`.
+
+### Pruebas
+
+| Suite | Resultado en la terminal de referencia |
+|---|---|
+| `server/tests/ core/tests/ rpi/tests/` | 656 passed, 8 xfailed |
+| `tests/` (fase criptográfica) | 301 passed, 2 skipped, cobertura 97.41 % |
+
+```bash
+pip install -r requirements-crypto.txt
+python3 -m pytest -q server/tests/ core/tests/ rpi/tests/
+python3 -m pytest -q tests/ --cov=crypto_layer --cov=core.storage_guardian --cov-fail-under=90
+python3 scripts/measure_live_replay.py                      # antirreplay, memoria vs persistente
+python3 scripts/audio_carousel.py --loss 0.1 --encrypt 1    # requiere minimodem
+```
+
+### Dependencias criptográficas
+
+| Primitiva | Biblioteca |
+|---|---|
+| Ed25519; XSalsa20-Poly1305 (`SecretBox`, `CryptoTransport`); XChaCha20-Poly1305 (`Aead`, `DeviceRegistry`) | PyNaCl ≥ 1.6.2 |
+| ML-DSA-65, ML-KEM-768, X25519, AES-256-GCM, AES-KW, Argon2id, HKDF, X.509 | cryptography ≥ 49.0 (sus paquetes incluyen su propio OpenSSL) |
+| FEC RaptorQ (RFC 6330) | raptorq ≥ 2.0.2 (Apache-2.0) |
+
+La custodia SSS 3-de-5 de la CA raíz (PyCryptodome) está diseñada en
+`docs/VTR-PKI-001.md`, pero ningún módulo del repositorio la importa todavía.
+
+## Método de trabajo
+
+1. **La evidencia es la salida de la terminal de referencia.** Un resultado
+   del entorno de desarrollo es orientativo hasta reproducirse ahí; los
+   documentos indican de dónde sale cada cifra.
+2. **Primero la brecha, después la corrección.** Cada brecha se fija con una
+   prueba `xfail(strict=True)`; la corrección va en su propio commit y la
+   marca se quita solo cuando la prueba pasa.
+3. **Contratos mínimos antes que documentos extensos.** Cada línea debe
+   cumplir un contrato o producir evidencia. Las decisiones de diseño se
+   documentan cuando cambian un contrato; lo demás vive en el código y sus
+   pruebas.
+4. **Medir antes de optimizar, y comparar con varias semillas.** Una sola
+   corrida no sustenta una conclusión.
+5. **Ninguna optimización reduce una garantía.** Se adopta lo que mejora la
+   medición sin tocar lo que se firma o verifica.
+6. **Revisión externa con criterio propio.** Las observaciones se verifican
+   contra el código o la terminal antes de adoptarse; se acepta su
+   sustancia, no automáticamente su alcance.
+7. **Dependencias con licencia verificada** antes de integrarlas.
+8. **Sin degradación silenciosa.** Versiones y suites se declaran en el
+   formato y se rechazan si no son las esperadas.
+
+## Documentos
+
+| Documento | Contenido |
+|---|---|
+| `docs/VTR-CONT-BCAST-000.md` | Trazabilidad de la difusión: brechas, correcciones, mediciones |
+| `docs/VTR-ARCH-DECISIONS-001.md` | Q-01, Q-02 (contador en `.vtrc`, transporte USB), Q-03 |
+| `docs/VTR-ARCH-DECISIONS-002.md`, `-003.md` | Q-04 y Q-06: historial de diseño, sustituidos por H1 |
+| `docs/VTR-CRYPTO-001.md`, `VTR-PKI-001.md`, `DOD-v0.5.0.md` | Fase criptográfica v0.5.0 (abajo) |
+
+---
+
+# Historial — fase criptográfica v0.5.0 (junio–julio de 2026)
+
+> Las secciones siguientes describen el estado de la fase criptográfica
+> v0.5.0 al cerrarla y se conservan como registro. Los conteos de pruebas,
+> la estructura de archivos y la tabla de librerías corresponden a esa
+> fecha; el estado vigente está arriba.
+
+> **Estado al cierre (rama `main`):** 10 de 10 propuestas de la fase
 > criptográfica generadas, validadas con tests reales, y sincronizadas en
 > el repositorio. La suite formal de tests (`tests/test_crypto_layer.py`)
-> ejecuta 70 casos (68 pasan, 2 documentados como skip explícito por
+> ejecutaba 70 casos (68 pasan, 2 documentados como skip explícito por
 > ausencia de la lógica que prueban) con 95% de coverage real medido en
-> `crypto_layer/` — ambos criterios de aceptación de la propuesta #9
-> cumplidos con números verificados, no proyectados.
+> `crypto_layer/`.
 >
-> **100% de la fase criptográfica ≠ v0.5.0 lista para piloto.** El cierre
-> de las 10 propuestas certifica el código y los documentos que estaban
-> dentro de su alcance original. El estado real frente al Definition of
-> Done completo — incluyendo bloques pendientes fuera de esas 10
-> propuestas (provisioning operativo, `storage_guardian.py`, modelo STRIDE,
-> tests Jest del stack RF, site survey) — vive en
-> `docs/DOD-v0.5.0.md`.
+> **100% de la fase criptográfica ≠ v0.5.0 lista para piloto.** El estado
+> frente al Definition of Done completo vive en `docs/DOD-v0.5.0.md`.
 
 ## 0. Avance verificable — propuestas vs. archivos en el repo
 

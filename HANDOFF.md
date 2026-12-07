@@ -1,7 +1,10 @@
 # VTR Continuity v0.5.0 — Documento de Estado Técnico
 
-> **Versión objetivo:** v0.5.0 (Fallback Tier 2 RF)
-> **Rama de trabajo:** `feature/crypto-layer-v0.5.0`
+> **Documento histórico** de la fase v0.5.0 (junio–julio de 2026). El
+> estado vigente, el método de trabajo y las brechas abiertas están en
+> `README.md`; la trazabilidad de la difusión, en `docs/VTR-CONT-BCAST-000.md`.
+>
+> **Versión objetivo en su momento:** v0.5.0 (Fallback Tier 2 RF)
 
 ---
 
