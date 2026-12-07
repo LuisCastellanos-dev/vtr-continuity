@@ -19,6 +19,7 @@ Uso, desde la raíz del repositorio:
     python3 scripts/audio_carousel.py
     python3 scripts/audio_carousel.py --payload-size 8192 --loss 0.1 --cycles 4
     python3 scripts/audio_carousel.py --noise 0.3 --seed 7 --keep-wav /tmp/carrusel
+    python3 scripts/audio_carousel.py --encrypt 3   # sobre H5 para 3 destinatarios
 
 Referencia: docs/VTR-CONT-BCAST-000.md (H4)
 """
@@ -45,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.broadcast import MANIFEST_FLAG, BroadcastReceiver, build_broadcast  # noqa: E402
 from core.dtn_fragmenter import FRAME_SIZE, BundleFragmenter  # noqa: E402
 from core.replay_state import ReplayStateStore  # noqa: E402
+from crypto_layer.envelope import generate_recipient_keypair, open_envelope, seal_envelope  # noqa: E402
 from crypto_layer.vtrc_v2 import OVERHEAD_SIZE, generate_hybrid_keypair  # noqa: E402
 
 LINE_PREFIX = "VTR "
@@ -82,6 +84,8 @@ def main() -> int:
     ap.add_argument("--baud", type=int, default=1200)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--keep-wav", type=Path, default=None)
+    ap.add_argument("--encrypt", type=int, default=0, metavar="N",
+                    help="cifra el payload para N destinatarios (sobre X25519 + ML-KEM-768, H5)")
     ap.add_argument("--random-sizes", action="store_true",
                     help="fragmentos de tamaño aleatorio 64-216 B (línea base de H4)")
     args = ap.parse_args()
@@ -94,7 +98,10 @@ def main() -> int:
     workdir = Path(tempfile.mkdtemp(prefix="vtr-audio-"))
 
     private, public = generate_hybrid_keypair()
-    payload = rng.randbytes(args.payload_size)
+    plaintext = rng.randbytes(args.payload_size)
+    recipients = [generate_recipient_keypair() for _ in range(args.encrypt)]
+    payload = (seal_envelope(plaintext, [pub for _, pub in recipients])
+               if recipients else plaintext)
     fragmenter = BundleFragmenter() if args.random_sizes else None
     frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
                             data_bundle_id=1, fragmenter=fragmenter)
@@ -141,9 +148,13 @@ def main() -> int:
             break
 
     ok = delivered is not None and hashlib.sha256(delivered).digest() == hashlib.sha256(payload).digest()
+    if ok and recipients:
+        ok = all(open_envelope(delivered, priv) == plaintext for priv, _ in recipients)
     result = {
         "date": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "payload_bytes": args.payload_size,
+        "recipients": args.encrypt,
+        "envelope_overhead_bytes": len(payload) - len(plaintext),
         "baud": args.baud,
         "loss": args.loss,
         "noise": args.noise,

@@ -37,3 +37,11 @@ def test_frame_loss_recovered_by_later_cycles():
     assert code == 0
     assert result["payload_sha256_match"] is True
     assert result["delivered_in_cycle"] > 1
+
+
+def test_encrypted_payload_opened_by_recipients():
+    code, result = _run("--payload-size", "1024", "--encrypt", "2", "--cycles", "1")
+    assert code == 0
+    assert result["recipients"] == 2
+    assert result["envelope_overhead_bytes"] == 8 + 2 * 1176 + 12 + 16
+    assert result["payload_sha256_match"] is True
