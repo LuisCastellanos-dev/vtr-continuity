@@ -60,6 +60,12 @@ def fragmenter():
     return BundleFragmenter(min_payload=PAYLOAD_MAX, max_payload=PAYLOAD_MAX)
 
 
+@pytest.fixture
+def default_fragmenter():
+    # Configuración de producción: tamaño de fragmento aleatorio en [64, 216].
+    return BundleFragmenter()
+
+
 # ---------------------------------------------------------------- G1 / G2
 
 class TestAntiReplay:
@@ -131,17 +137,48 @@ class TestPartialBundleRetention:
 # ---------------------------------------------------------------- G5
 
 class TestDeclaredSizeVsFragmenterCapacity:
-    @pytest.mark.xfail(strict=True, reason=(
-        "G5: rf_config.yaml declara dtn.max_bundle_size_kb mayor que la "
-        "capacidad del fragmentador (255 x 216 B)"))
-    def test_declared_dtn_limit_fits_fragmenter(self):
-        cfg = yaml.safe_load((REPO_ROOT / "config" / "rf_config.yaml").read_text())
-        declared = cfg["dtn"]["max_bundle_size_kb"] * 1024
-        assert declared <= MAX_FRAGMENTS * PAYLOAD_MAX
+    CAPACITY = MAX_FRAGMENTS * PAYLOAD_MAX          # 55 080 B
 
-    def test_control_fragmenter_rejects_oversized_bundle(self, fragmenter):
-        with pytest.raises(ValueError):
-            fragmenter.fragment(3, secrets.token_bytes(MAX_FRAGMENTS * PAYLOAD_MAX + 1))
+    @staticmethod
+    def _declared_bytes() -> int:
+        cfg = yaml.safe_load((REPO_ROOT / "config" / "rf_config.yaml").read_text())
+        return cfg["dtn"]["max_bundle_size_kb"] * 1024
+
+    def test_declared_dtn_limit_fits_fragmenter(self):
+        assert self._declared_bytes() <= self.CAPACITY
+
+    def test_declared_dtn_limit_is_largest_kb_that_fits(self):
+        assert self._declared_bytes() + 1024 > self.CAPACITY
+
+    def test_fragmenter_reports_capacity(self, default_fragmenter):
+        assert default_fragmenter.max_bundle_size == self.CAPACITY
+
+    def test_bundle_at_capacity_always_fragments(self, default_fragmenter):
+        data = secrets.token_bytes(self.CAPACITY)
+        for _ in range(20):                # el tamaño de cada fragmento es aleatorio
+            frags = _real(default_fragmenter.fragment(5, data))
+            assert len(frags) == MAX_FRAGMENTS
+            assert default_fragmenter.reassemble(frags) == data
+
+    def test_bundle_between_min_and_max_capacity_always_fragments(self, default_fragmenter):
+        # Antes de P2.2, 255 x 64 < n <= 255 x 216 dependía del azar.
+        data = secrets.token_bytes(40_000)
+        for _ in range(20):
+            assert default_fragmenter.reassemble(_real(default_fragmenter.fragment(6, data))) == data
+
+    def test_declared_limit_always_fragments(self, default_fragmenter):
+        data = secrets.token_bytes(self._declared_bytes())
+        for _ in range(20):
+            assert default_fragmenter.reassemble(_real(default_fragmenter.fragment(7, data))) == data
+
+    def test_small_bundle_keeps_random_fragment_sizes(self, default_fragmenter, monkeypatch):
+        monkeypatch.setattr(default_fragmenter, "_random_payload_size", lambda: dtn.MIN_PAYLOAD_SIZE)
+        frags = _real(default_fragmenter.fragment(8, secrets.token_bytes(dtn.MIN_PAYLOAD_SIZE * 10)))
+        assert [f.payload_size for f in frags] == [dtn.MIN_PAYLOAD_SIZE] * 10
+
+    def test_control_fragmenter_rejects_oversized_bundle(self, default_fragmenter):
+        with pytest.raises(ValueError, match="excede la capacidad"):
+            default_fragmenter.fragment(3, secrets.token_bytes(self.CAPACITY + 1))
 
 
 # ---------------------------------------------------------------- G7

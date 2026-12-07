@@ -36,7 +36,7 @@ storage:
 
 dtn:
   bundle_protocol_version: 7         # RFC 9171
-  max_bundle_size_kb: 1024
+  max_bundle_size_kb: 53            # ≤ 255 frames × 216 B = 55 080 B (VTR-CONT-BCAST-000, G5)
   max_ttl_seconds: 86400
   max_hop_count: 10
 

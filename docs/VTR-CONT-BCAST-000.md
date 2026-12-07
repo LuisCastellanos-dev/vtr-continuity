@@ -34,11 +34,13 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 | G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado | `test_replay_rejected_after_receiver_restart` |
 | G3 | Sin corrección de errores (FEC) | Perder un fragmento impide reconstruir hasta la siguiente repetición | `test_bundle_completes_with_one_fragment_lost` |
 | G4 | Bundles incompletos se purgan a los 900 s | Un carrusel con periodo mayor nunca completa el bundle | `test_partial_bundle_survives_until_carousel_repeat` |
-| G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B | Lo declarado no cabe en el fragmentador | `test_declared_dtn_limit_fits_fragmenter` |
+| G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B; además, con el tamaño de fragmento aleatorio (64–216 B) la capacidad real dependía del azar (ver nota) | Lo declarado no cabe en el fragmentador, y entre 16 320 B y 55 080 B el mismo bundle podía fragmentarse o rechazarse | `test_declared_dtn_limit_fits_fragmenter` — **cerrada en P2.2** |
 | G6 | Los estados de custodia suponen acuse de recibo | Sin canal de retorno no existe `ACKED`; faltan estados del receptor | Diseño |
 | G7 | Fragmentos sin autenticar; el primero en llegar gana | Un fragmento falso con el mismo índice bloquea al legítimo y envenena el bundle aunque el carrusel lo repita | `test_forged_fragment_does_not_poison_bundle` |
 | G8 | Autenticidad frente a vigencia | Un receptor aislado no sabe si tiene la versión más reciente | Diseño |
 | G9 | `bundle_id` de 16 bits sin ámbito por emisor | Dos emisores con el mismo `bundle_id` mezclarían fragmentos en un receptor común | Diseño |
+
+Nota sobre G5 (P2.2). La prueba de P1 usaba un fragmentador con tamaño fijo de 216 B, por lo que no veía el efecto del tamaño aleatorio. Con la configuración de producción, un bundle de 255 × 64 = 16 320 B o menos siempre cabía; uno de 40 000 B se rechazaba siempre y uno de 35 000 B se aceptaba en cerca del 85 % de los intentos. P2.2 fija la capacidad en 255 × 216 = 55 080 B: el fragmentador rechaza de entrada lo que excede ese tamaño y, solo cuando lo que falta ya no cabría en los frames restantes, sube el tamaño mínimo del siguiente fragmento. En bundles pequeños el tamaño sigue siendo aleatorio. `dtn.max_bundle_size_kb` queda en 53 (54 272 B), el mayor valor en KB que cabe; `rf.sneakernet.bundle_max_size_mb` no pasa por el fragmentador y no cambia.
 
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
@@ -74,7 +76,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P1 | Pruebas de brecha de difusión (`test_broadcast_gaps.py`) | — |
 | P1-bis | Pruebas de brecha de contratos compartidos (`test_contract_gaps.py`) | — |
 | P2.1 | Descifrar, ligar el `counter` al nonce autenticado por el AEAD y verificar la firma antes de registrar el contador; sin cambio de formato | G10, G11 |
-| P2.2 | Límite de tamaño alineado con la capacidad del fragmentador, con valores frontera | G5 |
+| P2.2 | Capacidad determinista del fragmentador (55 080 B) y límite declarado alineado, con valores frontera | G5 (cerrada) |
 | P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 |
 | P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta) | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección | G2 (decisión) |

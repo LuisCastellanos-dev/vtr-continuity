@@ -246,6 +246,17 @@ class BundleFragmenter:
         self._min_payload = min_payload
         self._max_payload = max_payload
 
+    @property
+    def max_bundle_size(self) -> int:
+        """
+        Capacidad garantizada en bytes: MAX_FRAGMENTS frames con payload máximo.
+
+        Todo bundle de hasta este tamaño se fragmenta siempre; uno mayor se
+        rechaza siempre. El tamaño aleatorio de cada fragmento no altera el
+        resultado (VTR-CONT-BCAST-000, G5).
+        """
+        return MAX_FRAGMENTS * self._max_payload
+
     def _random_payload_size(self) -> int:
         """
         Tamaño de payload aleatorio en [min_payload, max_payload].
@@ -276,12 +287,23 @@ class BundleFragmenter:
             raise ValueError("data debe ser bytes")
         if len(data) == 0:
             raise ValueError("data no puede ser vacío")
+        if len(data) > self.max_bundle_size:
+            raise ValueError(
+                f"bundle de {len(data)} bytes excede la capacidad del "
+                f"fragmentador ({self.max_bundle_size} bytes)"
+            )
 
         real_fragments: list[Fragment] = []
         offset = 0
 
         while offset < len(data):
-            chunk_size = min(self._random_payload_size(), len(data) - offset)
+            remaining = len(data) - offset
+            frames_left = MAX_FRAGMENTS - len(real_fragments)
+            # Piso mínimo para que lo que queda quepa en los frames restantes.
+            # Solo actúa cerca de la capacidad; en bundles pequeños el tamaño
+            # sigue siendo aleatorio en [min_payload, max_payload].
+            floor = remaining - (frames_left - 1) * self._max_payload
+            chunk_size = min(max(self._random_payload_size(), floor), remaining)
             chunk = data[offset:offset + chunk_size]
             offset += chunk_size
 
