@@ -275,3 +275,15 @@ class TestKeysAndAdmission:
         private, _ = keys
         raw = build_bundle_v2(NODE, 1, b"p", private, metadata={"b": 2, "a": 1})
         assert raw[OVERHEAD_SIZE + 1:] == json.dumps({"a": 1, "b": 2}, separators=(",", ":")).encode()
+
+
+class TestEncodedLength:
+    def test_encoded_length_from_header(self, keys):
+        private, _ = keys
+        raw = build_bundle_v2(NODE, 1, b"payload", private, metadata={"a": 1})
+        assert vtrc_v2.encoded_length(raw[:HEADER_SIZE]) == len(raw)
+
+    @pytest.mark.parametrize("header", [b"VTRC", b"XXXX" + bytes(32)], ids=["corto", "magic"])
+    def test_encoded_length_rejects_bad_header(self, header):
+        with pytest.raises(VtrcV2Error):
+            vtrc_v2.encoded_length(header)

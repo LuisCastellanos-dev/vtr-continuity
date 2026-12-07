@@ -32,7 +32,7 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 |---|---|---|---|
 | G1 | `CounterVerificationStore` rechaza todo contador ≤ máximo visto | Un bundle legítimo tardío o desordenado se pierde como si fuera replay | `test_late_unseen_counter_accepted` — **cerrada en H1** (`ReplayStateStore` en el camino de difusión; Q-02 sigue estricto) |
 | G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado; medido en P2.5: todo el tráfico capturado se reacepta, y reinyectar un frame viejo bloquea después el tráfico legítimo | `test_replay_rejected_after_receiver_restart`; de extremo a extremo en `test_contract_gaps.py` (P2.5) — **cerrada en H1** (`ReplayStateStore`) |
-| G3 | Sin corrección de errores (FEC) | Perder un fragmento impide reconstruir hasta la siguiente repetición | `test_bundle_completes_with_one_fragment_lost` |
+| G3 | Sin corrección de errores (FEC) | Perder un fragmento impide reconstruir hasta la siguiente repetición | `test_bundle_completes_with_one_fragment_lost` — **cerrada en el camino de difusión** con RaptorQ (RFC 6330); `FragmentStore` sigue sin FEC |
 | G4 | Bundles incompletos se purgan a los 900 s | Un carrusel con periodo mayor nunca completa el bundle; además, a 1 % de ciclo de trabajo, 900 s alcanzan para unos 8 frames | `test_partial_bundle_survives_until_carousel_repeat` — **cerrada en P2.3** |
 | G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B; además, con el tamaño de fragmento aleatorio (64–216 B) la capacidad real dependía del azar (ver nota) | Lo declarado no cabe en el fragmentador, y entre 16 320 B y 55 080 B el mismo bundle podía fragmentarse o rechazarse | `test_declared_dtn_limit_fits_fragmenter` — **cerrada en P2.2** |
 | G6 | Los estados de custodia suponen acuse de recibo | Sin canal de retorno no existe `ACKED`; faltan estados del receptor | Diseño |
@@ -122,6 +122,21 @@ Descartadas por ahora, con la estimación que lo justifica: hashes de 16 B ahorr
 
 Nota sobre H5. `crypto_layer/envelope.py` cifra un objeto para destinatarios conocidos: una llave de contenido aleatoria cifra el payload una vez (AES-256-GCM, con todo el encabezado como AAD) y se envuelve para cada destinatario (AES-256 Key Wrap, RFC 3394) con una KEK de un KEM híbrido X25519 + ML-KEM-768. La KEK sigue el combinador de RFC 9980 §4.2.1 (SHA3-256 sobre ambas partes, la llave efímera X25519, la llave del destinatario, el identificador de suite y un separador de dominio propio, `VTR-Continuity-KEM-v1`). El sobre se transmite como payload de `build_broadcast()`, así que la firma híbrida del manifiesto cubre su SHA-256 completo: el sobre da confidencialidad y la firma da autenticidad; ninguna sustituye a la otra. Con el rechazo implícito de ML-KEM, una encapsulación alterada falla al desenvolver o al descifrar; las pruebas exigen que nunca se entregue contenido, sin importar dónde se detecte. Costo medido por audio (4 KiB, 1 200 baud, tamaño fijo): sin cifrar 39 frames y 97.8 s; 1 destinatario +1 212 B, 45 frames y 112.9 s; 3 destinatarios +3 564 B, 58 frames y 145.5 s. Cada destinatario adicional suma 1 176 B. Fuera de alcance: vincular las llaves de destinatario a `DeviceRegistry` y distribuir la llave de grupo de `CryptoTransport`, que usará este mismo mecanismo en una fase posterior. La reducción de H4-opt medida en la terminal de Luis con 4 KiB fue 153 → 97.8 s (−36.08 %); las cifras de la nota H4-opt son del entorno de desarrollo.
 
+Nota sobre FEC (G3). `core/broadcast.py` codifica datos y manifiesto con RaptorQ (RFC 6330, paquete `raptorq`, Apache-2.0): paquetes de 212 B (símbolo de 208 B + 4 B de PayloadID), uno por fragmento, más `ceil(k × 0.25)` paquetes de reparación; cualquier conjunto de unos k paquetes reconstruye el objeto. Los paquetes de datos se comparan con su SHA-256 del manifiesto antes de entrar al decodificador; los del manifiesto no se pueden autenticar antes de decodificarlo, así que uno falso solo provoca que la firma falle y se espere otra vuelta. El receptor deduce k del manifiesto a partir del número de fragmentos, porque la tasa del manifiesto es fija. El formato del manifiesto pasa a la versión 2 (un SHA-256 por paquete, sin tamaño por entrada) y desaparecen los fragmentos de tamaño aleatorio, incompatibles con FEC; la línea base de tamaño aleatorio queda reproducible en `9a3b8bf`.
+
+Hallazgo de esta fase: un paquete con número de bloque fuente fuera de rango hace entrar en pánico al decodificador de `raptorq` (excepción de Rust que no hereda de `Exception`), así que un solo frame falso podía tumbar el receptor. Ahora se valida el PayloadID (bloque 0 y ESI igual al índice del fragmento) antes de decodificar y cualquier excepción del decodificador se contiene; una prueba inyecta 300 paquetes basura sin que el receptor falle.
+
+Mediciones por audio (4 KiB, 1 200 baud, 10 semillas por fila; tasa del manifiesto 0.25 elegida tras medir 0.25 y 0.5):
+
+| Pérdida de frames | Sin FEC en datos | FEC 0.25 (por defecto) | Vueltas con FEC |
+|---|---|---|---|
+| 0 % | 125.4 s* | 130.4 s | 1 en las 10 |
+| 5 % | 189.9 s* | 122.4 s | 1 en las 10 |
+| 10 % | 215.2 s* | 128.4 s | 1 en 9, 2 en 1 |
+| 20 % | 300.0 s* | 165.6 s | 1 en 4, 2 en 6 |
+
+\* Manifiesto con FEC 0.5 en esas corridas. Frente a H4-opt (39 frames, 97.8 s en canal limpio) la FEC cuesta unos 13 frames más por vuelta en un canal sin pérdidas, y con 10 % de pérdida reduce el tiempo medio a la entrega de 194 s a 128 s. El SHA-256 coincidió en todas las corridas. `repair_ratio=0` desactiva la FEC de los datos para enlaces sin pérdidas; la del manifiesto se mantiene.
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -176,6 +191,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | H4 | Manifiesto firmado y receptor de difusión (`core/broadcast.py`); carrusel por audio con minimodem (`scripts/audio_carousel.py`) | G7 (difusión) |
 | H4-opt | Fragmentos de tamaño fijo por defecto en difusión; −36.08 % de tiempo de aire medido en la terminal de Luis (4 KiB) | — |
 | H5 | Sobre cifrado X25519 + ML-KEM-768 para destinatarios conocidos (`crypto_layer/envelope.py`), transmitido con el manifiesto firmado | — |
+| FEC | RaptorQ (RFC 6330) en datos y manifiesto de `core/broadcast.py`; tasa de reparación 0.25 por defecto | G3 (difusión) |
 | P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nuevo formato de trama; manifiesto firmado con lista de hashes de fragmentos, que además amortiza el costo de firmas grandes en RF | G3, G7, G9, G13 |
 | P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio | Validación de la cadena |
 

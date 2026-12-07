@@ -32,11 +32,19 @@ def test_clean_channel_delivers_in_first_cycle():
     assert result["payload_sha256_match"] is True
 
 
-def test_frame_loss_recovered_by_later_cycles():
-    code, result = _run("--payload-size", "1024", "--loss", "0.2", "--cycles", "6", "--seed", "3")
+def test_frame_loss_without_fec_needs_later_cycles():
+    code, result = _run("--payload-size", "1024", "--loss", "0.2", "--cycles", "6", "--seed", "3",
+                        "--repair-ratio", "0")
     assert code == 0
     assert result["payload_sha256_match"] is True
     assert result["delivered_in_cycle"] > 1
+
+
+def test_frame_loss_with_fec_delivered():
+    code, result = _run("--payload-size", "1024", "--loss", "0.2", "--cycles", "6", "--seed", "3")
+    assert code == 0
+    assert result["payload_sha256_match"] is True
+    assert result["delivered_in_cycle"] == 1
 
 
 def test_encrypted_payload_opened_by_recipients():

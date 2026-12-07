@@ -115,8 +115,9 @@ class TestAntiReplay:
 
 class TestForwardErrorCorrection:
     @pytest.mark.xfail(strict=True, reason=(
-        "G3: sin FEC, perder un solo fragmento impide reconstruir el bundle "
-        "hasta que el carrusel lo repita"))
+        "G3 en FragmentStore/BundleFragmenter: sin FEC. El camino de "
+        "difusión ya no depende de esto: core/broadcast.py usa RaptorQ "
+        "(RFC 6330); ver TestFec en core/tests/test_broadcast.py"))
     def test_bundle_completes_with_one_fragment_lost(self, fragmenter, frag_store):
         data = secrets.token_bytes(PAYLOAD_MAX * 8)
         real = _real(fragmenter.fragment(1, data))

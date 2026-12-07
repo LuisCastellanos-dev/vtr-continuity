@@ -199,6 +199,16 @@ def _split(raw: bytes) -> tuple[tuple, bytes, bytes, bytes, bytes, bytes]:
     return fields, header, ed_signature, ml_signature, payload, metadata
 
 
+def encoded_length(header: bytes) -> int:
+    """Longitud total de un bundle v2 a partir de su encabezado (sin verificar)."""
+    if len(header) < HEADER_SIZE:
+        raise VtrcV2Error("encabezado incompleto")
+    fields = struct.unpack(_HEADER_STRUCT, header[:HEADER_SIZE])
+    if fields[0] != MAGIC or fields[1] != FORMAT_VERSION:
+        raise VtrcV2Error("no es un bundle v2")
+    return OVERHEAD_SIZE + fields[5] + fields[6]
+
+
 def parse_bundle_v2(raw: bytes) -> VtrcBundleV2:
     """Parseo estructural; NO verifica firmas. Usar verify_bundle_v2 antes."""
     fields, _header, ed_signature, ml_signature, payload, metadata = _split(raw)

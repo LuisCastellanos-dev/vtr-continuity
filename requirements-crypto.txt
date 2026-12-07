@@ -22,3 +22,4 @@ lz4>=4.3               # core/crypto_transport.py — compresión de EncryptedBu
 pytest>=8.3
 pytest-asyncio>=0.24   # crypto_layer/argon2_derive.py derive_async, tests async
 pytest-cov>=5.0        # medición de coverage real — ver criterio de aceptación en docs/DOD-v0.5.0.md
+raptorq>=2.0.2           # core/broadcast.py — FEC RaptorQ, RFC 6330 (Apache-2.0); G3

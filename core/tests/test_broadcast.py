@@ -10,14 +10,20 @@ import secrets
 import pytest
 
 from core.broadcast import (
+    DEFAULT_REPAIR_RATIO,
     MANIFEST_ENTRY_SIZE,
+    MANIFEST_REPAIR_RATIO,
+    PACKET_SIZE,
+    SYMBOL_SIZE,
+    manifest_source_count,
+    repair_count,
     MANIFEST_FLAG,
     MANIFEST_HEAD_SIZE,
     BroadcastReceiver,
     Manifest,
     build_broadcast,
 )
-from core.dtn_fragmenter import PAYLOAD_MAX, BundleFragmenter, Fragment
+from core.dtn_fragmenter import PAYLOAD_MAX, Fragment, GhostScheduler
 from core.replay_state import ReplayStateStore
 from crypto_layer.vtrc_v2 import OVERHEAD_SIZE, generate_hybrid_keypair
 
@@ -70,12 +76,14 @@ class TestDelivery:
         rx = BroadcastReceiver(keys[1], store)
         assert _run(rx, frames) == [payload]
 
-    def test_lost_fragment_completes_next_cycle(self, keys, store):
+    def test_lost_fragment_completes_next_cycle_without_fec(self, keys, store):
+        private, public = keys
         payload = secrets.token_bytes(3000)
-        frags = _broadcast(keys, payload)
-        data = [f for f in frags if not f.is_ghost and not f.bundle_id & MANIFEST_FLAG]
+        frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
+                                data_bundle_id=7, repair_ratio=0)
+        data = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
         cycle1 = _frames([f for f in frags if f is not data[3]])
-        rx = BroadcastReceiver(keys[1], store)
+        rx = BroadcastReceiver(public, store)
         assert _run(rx, cycle1) == []
         assert _run(rx, _frames(frags)) == [payload]
 
@@ -112,34 +120,37 @@ class TestForgery:
         assert _run(rx, [forged.to_bytes()] + _frames(manifest + data)) == [payload]
         assert rx.stats["fragment_rejected"] == 1
 
-    def test_g7_forged_fragment_before_manifest_cleared_next_cycle(self, keys, store):
+    def test_g7_forged_fragment_before_manifest_recovered_by_fec(self, keys, store):
         payload = secrets.token_bytes(3000)
         frags = _broadcast(keys, payload)
         manifest = [f for f in frags if f.bundle_id & MANIFEST_FLAG]
         data = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
-        target = [f for f in data if not f.is_ghost][2]
+        target = data[2]
         forged = Fragment(bundle_id=target.bundle_id, frag_index=target.frag_index,
                           total_frags=target.total_frags, payload_size=target.payload_size,
                           flags=0, data=secrets.token_bytes(PAYLOAD_MAX))
         rx = BroadcastReceiver(keys[1], store)
-        # Datos antes que el manifiesto: el falso ocupa su índice en el búfer
-        # sin verificar y el real se ignora; al llegar el manifiesto el falso
-        # se descarta. La siguiente vuelta completa el objeto.
-        assert _run(rx, [forged.to_bytes()] + _frames(data + manifest)) == []
+        # Datos antes que el manifiesto: el falso ocupa su índice en el búfer y
+        # el real se ignora; al llegar el manifiesto el falso se descarta y los
+        # paquetes de reparación cubren el índice perdido en la misma vuelta.
+        assert _run(rx, [forged.to_bytes()] + _frames(data + manifest)) == [payload]
         assert rx.stats["fragment_rejected"] == 1
-        assert _run(rx, _frames(data)) == [payload]
 
-    def test_forged_manifest_fragment_retried_next_cycle(self, keys, store):
+    def test_forged_manifest_fragment_never_delivers_forgery(self, keys, store):
         payload = secrets.token_bytes(1500)
         frags = _broadcast(keys, payload)
-        m0 = next(f for f in frags if f.bundle_id & MANIFEST_FLAG and not f.is_ghost)
+        m0 = next(f for f in frags if f.bundle_id & MANIFEST_FLAG)
+        # PayloadID válido (bloque 0, ESI = índice) y símbolo falso.
         forged = Fragment(bundle_id=m0.bundle_id, frag_index=m0.frag_index,
                           total_frags=m0.total_frags, payload_size=m0.payload_size,
-                          flags=0, data=secrets.token_bytes(PAYLOAD_MAX))
+                          flags=0, data=m0.data[:4] + secrets.token_bytes(PAYLOAD_MAX - 4))
         rx = BroadcastReceiver(keys[1], store)
-        assert _run(rx, [forged.to_bytes()] + _frames(frags)) == []
-        assert rx.stats["manifest_rejected"] == 1
-        assert _run(rx, _frames(frags)) == [payload]
+        # El paquete falso entra al decodificador del manifiesto, la firma no
+        # verifica y el manifiesto se descarta; a lo sumo una vuelta más.
+        delivered = _run(rx, [forged.to_bytes()] + _frames(frags))
+        delivered += _run(rx, _frames(frags))
+        assert delivered == [payload]
+        assert rx.stats["manifest_rejected"] >= 1
 
     def test_other_key_never_delivers(self, keys, store):
         other = generate_hybrid_keypair()
@@ -157,6 +168,17 @@ class TestForgery:
         rx = BroadcastReceiver(keys[1], store)
         delivered = _run(rx, _frames(fake) + _frames(real) + _frames(real))
         assert delivered == [b"real" * 100]
+
+    def test_manifest_packet_with_bad_payload_id_not_decoded(self, keys, store):
+        payload = secrets.token_bytes(1500)
+        frags = _broadcast(keys, payload)
+        m0 = next(f for f in frags if f.bundle_id & MANIFEST_FLAG)
+        bad = Fragment(bundle_id=m0.bundle_id, frag_index=m0.frag_index,
+                       total_frags=m0.total_frags, payload_size=m0.payload_size,
+                       flags=0, data=b"\xb9" + m0.data[1:])
+        rx = BroadcastReceiver(keys[1], store)
+        assert _run(rx, [bad.to_bytes()] + _frames(frags)) == [payload]
+        assert rx.stats["malformed"] == 1
 
     def test_malformed_and_ghost_frames_ignored(self, keys, store):
         rx = BroadcastReceiver(keys[1], store)
@@ -177,46 +199,115 @@ class TestBoundsAndSizes:
 
     def test_manifest_size(self, keys):
         payload = secrets.token_bytes(10_000)
-        fragmenter = BundleFragmenter(min_payload=PAYLOAD_MAX, max_payload=PAYLOAD_MAX)
-        private, _ = keys
-        frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
-                                data_bundle_id=3, fragmenter=fragmenter)
-        n = -(-len(payload) // PAYLOAD_MAX)
-        manifest_bytes = MANIFEST_HEAD_SIZE + n * MANIFEST_ENTRY_SIZE
-        signed = OVERHEAD_SIZE + manifest_bytes + len(b'{"type":"broadcast-manifest"}')
-        manifest_frames = [f for f in frags if f.bundle_id & MANIFEST_FLAG and not f.is_ghost]
-        assert len(manifest_frames) == -(-signed // PAYLOAD_MAX)
+        frags = _broadcast(keys, payload)
+        k = -(-len(payload) // SYMBOL_SIZE)
+        n = k + repair_count(k, DEFAULT_REPAIR_RATIO)
+        signed = OVERHEAD_SIZE + MANIFEST_HEAD_SIZE + n * MANIFEST_ENTRY_SIZE \
+            + len(b'{"type":"broadcast-manifest"}')
+        km = -(-signed // SYMBOL_SIZE)
+        manifest_frames = [f for f in frags if f.bundle_id & MANIFEST_FLAG]
+        data_frames = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
+        assert len(data_frames) == n
+        assert len(manifest_frames) == km + repair_count(km, MANIFEST_REPAIR_RATIO)
+        assert manifest_source_count(len(manifest_frames)) == km
 
     def test_manifest_decode_rejects_inconsistent(self):
-        m = Manifest(1, 10, bytes(32), ((10, bytes(32)),))
+        m = Manifest(1, 10, bytes(32), (bytes(32),))
         assert Manifest.decode(m.encode()) == m
         with pytest.raises(ValueError):
             Manifest.decode(m.encode()[:-1])
         with pytest.raises(ValueError):
-            Manifest.decode(Manifest(1, 11, bytes(32), ((10, bytes(32)),)).encode())
+            Manifest.decode(Manifest(1, 500, bytes(32), (bytes(32),)).encode())   # k > n
+        with pytest.raises(ValueError):
+            Manifest.decode(Manifest(1, 0, bytes(32), (bytes(32),)).encode())
         with pytest.raises(ValueError):
             Manifest.decode(b"XXXX" + m.encode()[4:])
         with pytest.raises(ValueError):
-            Manifest.decode(Manifest(MANIFEST_FLAG | 1, 10, bytes(32), ((10, bytes(32)),)).encode())
+            Manifest.decode(Manifest(MANIFEST_FLAG | 1, 10, bytes(32), (bytes(32),)).encode())
 
     def test_data_bundle_id_range(self, keys):
         with pytest.raises(ValueError):
             _broadcast(keys, b"x", data_id=MANIFEST_FLAG)
 
 
-class TestFixedFragmentSize:
-    """H4-opt: tamaño fijo por defecto; lo firmado no cambia."""
+class TestFec:
+    """G3: RaptorQ (RFC 6330) en datos y manifiesto."""
 
-    def test_default_uses_full_fragments(self, keys):
-        frags = _broadcast(keys, secrets.token_bytes(5000))
-        for bid in {f.bundle_id for f in frags if not f.is_ghost}:
-            real = sorted((f for f in frags if f.bundle_id == bid and not f.is_ghost),
-                          key=lambda f: f.frag_index)
-            assert all(f.payload_size == PAYLOAD_MAX for f in real[:-1])
+    @pytest.mark.parametrize("lose", ["source", "repair", "mixed"])
+    def test_losses_up_to_repair_count_delivered_in_one_cycle(self, keys, store, lose):
+        payload = secrets.token_bytes(4096)
+        frags = _broadcast(keys, payload)
+        data = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
+        k = -(-len(payload) // SYMBOL_SIZE)
+        r = len(data) - k
+        drop = {"source": data[:r], "repair": data[k:], "mixed": data[1:r:2] + data[k:k + r // 2]}[lose]
+        cycle = _frames([f for f in frags if all(f is not d for d in drop)])
+        assert _run(BroadcastReceiver(keys[1], store), cycle) == [payload]
 
-    def test_random_sizes_still_supported(self, keys, store):
-        private, public = keys
+    def test_manifest_losses_recovered(self, keys, store):
         payload = secrets.token_bytes(2000)
+        frags = _broadcast(keys, payload)
+        manifest = [f for f in frags if f.bundle_id & MANIFEST_FLAG]
+        km = manifest_source_count(len(manifest))
+        keep = manifest[len(manifest) - km:]          # solo k paquetes, casi todos de reparación
+        data = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
+        assert _run(BroadcastReceiver(keys[1], store), _frames(keep + data)) == [payload]
+
+    def test_too_many_losses_wait_for_next_cycle(self, keys, store):
+        payload = secrets.token_bytes(4096)
+        frags = _broadcast(keys, payload)
+        data = [f for f in frags if not f.bundle_id & MANIFEST_FLAG]
+        k = -(-len(payload) // SYMBOL_SIZE)
+        drop = data[:len(data) - k + 2]
+        rx = BroadcastReceiver(keys[1], store)
+        assert _run(rx, _frames([f for f in frags if all(f is not d for d in drop)])) == []
+        assert _run(rx, _frames(data)) == [payload]
+
+    def test_all_fragments_full_size_and_ratio_zero(self, keys):
+        private, _ = keys
+        for ratio in (0, DEFAULT_REPAIR_RATIO):
+            frags = build_broadcast(secrets.token_bytes(5000), node_id=NODE, counter=1,
+                                    private_key=private, data_bundle_id=7, repair_ratio=ratio)
+            assert {f.payload_size for f in frags} == {PACKET_SIZE}
+        with pytest.raises(ValueError):
+            build_broadcast(b"x", node_id=NODE, counter=1, private_key=private,
+                            data_bundle_id=7, repair_ratio=-0.1)
+
+    def test_random_manifest_packets_never_crash_decoder(self, keys, store):
+        # Hallazgo de esta fase: un PayloadID con bloque fuente fuera de rango
+        # hace entrar en pánico al decodificador de raptorq. Se validan antes.
+        payload = secrets.token_bytes(1500)
+        frags = _broadcast(keys, payload)
+        m0 = next(f for f in frags if f.bundle_id & MANIFEST_FLAG)
+        rx = BroadcastReceiver(keys[1], store)
+        for i in range(300):
+            data = secrets.token_bytes(PAYLOAD_MAX)
+            if i % 2:                                   # PayloadID válido, símbolo basura
+                data = b"\x00" + (i % m0.total_frags).to_bytes(3, "big") + data[4:]
+            junk = Fragment(bundle_id=m0.bundle_id, frag_index=i % m0.total_frags,
+                            total_frags=m0.total_frags, payload_size=PACKET_SIZE,
+                            flags=0, data=data)
+            rx.ingest(junk.to_bytes())
+        rx._pending.clear()
+        assert _run(rx, _frames(frags)) == [payload]
+
+    def test_object_too_large_rejected(self, keys):
+        with pytest.raises(ValueError, match="fragmentos"):
+            _broadcast(keys, secrets.token_bytes(60_000))
+
+    def test_ghosts_interleaved_and_ignored(self, keys, store):
+        class Always:
+            def should_inject(self):
+                return True
+
+            def make_ghost(self, bundle_id):
+                return GhostScheduler().make_ghost(bundle_id)
+
+        private, public = keys
+        payload = secrets.token_bytes(1000)
         frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
-                                data_bundle_id=7, fragmenter=BundleFragmenter())
-        assert _run(BroadcastReceiver(public, store), _frames(frags)) == [payload]
+                                data_bundle_id=7, ghosts=Always())
+        assert sum(f.is_ghost for f in frags) == len(frags) // 2
+        rx = BroadcastReceiver(public, store)
+        assert _run(rx, _frames(frags)) == [payload]
+        assert rx.stats["ghosts"] == len(frags) // 2
