@@ -80,7 +80,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.1 | Descifrar, ligar el `counter` al nonce autenticado por el AEAD y verificar la firma antes de registrar el contador; sin cambio de formato | G10, G11 |
 | P2.2 | Capacidad determinista del fragmentador (55 080 B) y límite declarado alineado, con valores frontera | G5 (cerrada) |
 | P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 (cerrada) |
-| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta) | G1 |
+| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), propuesta en `docs/VTR-ARCH-DECISIONS-002.md` (E0, pendiente de aprobación) | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección | G2 (decisión) |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
