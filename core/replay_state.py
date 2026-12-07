@@ -276,3 +276,19 @@ def admit_vtrc(raw: bytes, public_key: bytes, store: ReplayStateStore,
     scope = ReplayScope(transport, bundle.node_id, signing_key_id(public_key),
                         NO_ENCRYPTION_EPOCH)
     return bundle if store.check_and_record(scope, bundle.counter) else None
+
+
+def admit_vtrc_v2(raw: bytes, public_key, store: ReplayStateStore,
+                  transport: str = "broadcast"):
+    """
+    Como admit_vtrc() para .vtrc v2 (firma híbrida Ed25519 + ML-DSA-65).
+    El ámbito usa el identificador de la llave híbrida. Un bundle v1 no
+    se acepta por esta vía.
+    """
+    from crypto_layer.vtrc_v2 import parse_bundle_v2, verify_bundle_v2
+
+    if not verify_bundle_v2(raw, public_key):
+        return None
+    bundle = parse_bundle_v2(raw)
+    scope = ReplayScope(transport, bundle.node_id, public_key.key_id(), NO_ENCRYPTION_EPOCH)
+    return bundle if store.check_and_record(scope, bundle.counter) else None

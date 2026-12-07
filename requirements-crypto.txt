@@ -16,7 +16,7 @@
 # en este archivo primero.
 
 PyNaCl>=1.6.2          # crypto_layer/ed25519_sign.py, vtrc_bundle.py — Ed25519, XChaCha20-Poly1305
-cryptography>=45.0     # crypto_layer/argon2_derive.py — KDF Argon2id (pyca)
+cryptography>=49.0     # crypto_layer/argon2_derive.py — KDF Argon2id (pyca); crypto_layer/vtrc_v2.py — ML-DSA-65 (H3, probado con 49.0 y 50.0)
 PyYAML>=6.0            # crypto_layer/rf_config_loader.py — parseo de rf_config.yaml
 lz4>=4.3               # core/crypto_transport.py — compresión de EncryptedBundle
 pytest>=8.3

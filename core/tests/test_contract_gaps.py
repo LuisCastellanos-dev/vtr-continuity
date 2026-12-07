@@ -10,7 +10,8 @@ actual todavía no cumple; las pruebas sin marca son controles.
   G10-b  quien tenía la llave simétrica podía volver a cifrar con otro
          counter (cerrada en H2: la firma cubre node_id, counter y época)
   G11    paquetes no autenticados mueven la ventana antirreplay (cerrada en P2.1)
-  G12  el formato .vtrc no declara su suite criptográfica
+  G12  el formato .vtrc no declaraba su suite criptográfica (cerrada en
+       H3 con .vtrc v2; v1 congelado)
   G2   un receptor reiniciado aceptaba de nuevo tráfico capturado
        (medida en P2.5, cerrada en H1 con ReplayStateStore)
   G17  tras 10 o más frames perdidos seguidos el receptor rechazaba para
@@ -207,12 +208,12 @@ class TestCryptographicSuite:
         raw = build_bundle(NODE, 1, b"payload", private_key)
         assert parse_bundle(raw).counter == 1
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G12: el bundle .vtrc fija la firma como Ed25519 de 64 bytes y no "
-        "declara su suite criptográfica; cambiar de algoritmo obliga a "
-        "romper el formato"))
     def test_bundle_declares_its_suite(self):
-        assert "suite" in {f.name for f in dataclasses.fields(VtrcBundle)}
+        # G12, cerrada en H3 con .vtrc v2. v1 (VtrcBundle) queda congelado
+        # para Q-02 / USB y sigue sin suite.
+        from crypto_layer.vtrc_v2 import VtrcBundleV2
+        assert "suite" in {f.name for f in dataclasses.fields(VtrcBundleV2)}
+        assert "suite" not in {f.name for f in dataclasses.fields(VtrcBundle)}
 
 
 # ---------------------------------------------------------------- G2 / G17 (P2.5)
