@@ -28,6 +28,7 @@ import yaml
 
 import core.dtn_fragmenter as dtn
 from core.crypto_transport import ReplayWindow
+from core.replay_state import NO_ENCRYPTION_EPOCH, ReplayScope, ReplayStateStore
 from core.dtn_fragmenter import (
     DEFAULT_BUNDLE_TIMEOUT,
     FRAME_SIZE,
@@ -76,28 +77,38 @@ class TestAntiReplay:
         assert counter_store.check_and_record(NODE, 5) is True
         assert counter_store.check_and_record(NODE, 5) is False
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G1: CounterVerificationStore rechaza todo counter <= máximo visto; "
-        "un bundle legítimo que llega tarde o desordenado se pierde como si "
-        "fuera replay"))
-    def test_late_unseen_counter_accepted(self, counter_store):
+    def test_control_q02_still_rejects_late_counter(self, counter_store):
+        # Q-02 (USB) está congelado y sigue siendo estrictamente creciente.
+        # G1 se resuelve en el camino de difusión, no relajando Q-02.
         assert counter_store.check_and_record(NODE, 5) is True
+        assert counter_store.check_and_record(NODE, 3) is False
+
+    def test_late_unseen_counter_accepted(self, tmp_path):
+        # G1, cerrada en H1: el camino de difusión usa ReplayStateStore.
+        store = ReplayStateStore.initialize(tmp_path / "bcast.db", window_back=64,
+                                            new_receiver=True)
+        scope = ReplayScope("broadcast", NODE, b"k" * 16, NO_ENCRYPTION_EPOCH)
+        assert store.check_and_record(scope, 5) is True
         # El bundle 3 se emitió antes pero llega después (carrusel, reordenamiento).
-        assert counter_store.check_and_record(NODE, 3) is True
+        assert store.check_and_record(scope, 3) is True
+        assert store.check_and_record(scope, 3) is False
+        store.close()
 
     def test_control_replay_rejected_in_same_process(self):
         window = ReplayWindow()
         assert window.check_and_record(NODE, 7) is True
         assert window.check_and_record(NODE, 7) is False
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G2: ReplayWindow guarda en memoria lo ya visto; tras reiniciar el "
-        "receptor acepta de nuevo un counter ya procesado"))
-    def test_replay_rejected_after_receiver_restart(self):
-        before = ReplayWindow()
-        assert before.check_and_record(NODE, 7) is True
-        after_restart = ReplayWindow()  # mismo receptor, proceso nuevo
-        assert after_restart.check_and_record(NODE, 7) is False
+    def test_replay_rejected_after_receiver_restart(self, tmp_path):
+        # G2, cerrada en H1: el estado persiste en ReplayStateStore.
+        db = tmp_path / "live.db"
+        scope = ReplayScope("live", NODE, b"k" * 16, b"e" * 16)
+        before = ReplayStateStore.initialize(db, window_back=5, new_receiver=True)
+        assert before.check_and_record(scope, 7) is True
+        before.close()
+        after_restart = ReplayStateStore(db)  # mismo receptor, proceso nuevo
+        assert after_restart.check_and_record(scope, 7) is False
+        after_restart.close()
 
 
 # ---------------------------------------------------------------- G3

@@ -10,7 +10,8 @@ actual todavía no cumple; las pruebas sin marca son controles.
   G10-b  quien tiene la llave simétrica puede volver a cifrar con otro counter
   G11    paquetes no autenticados mueven la ventana antirreplay (cerrada en P2.1)
   G12  el formato .vtrc no declara su suite criptográfica
-  G2   (medición P2.5) un receptor reiniciado acepta de nuevo tráfico capturado
+  G2   un receptor reiniciado aceptaba de nuevo tráfico capturado
+       (medida en P2.5, cerrada en H1 con ReplayStateStore)
   G17  tras 10 o más frames perdidos seguidos el receptor rechazaba para
        siempre el tráfico legítimo (cerrada en P2.5-b)
   G15  los metadatos de .vtrc son maleables: variantes equivalentes del
@@ -31,7 +32,14 @@ import struct
 
 import pytest
 
-from core.crypto_transport import CryptoTransport, NodeRegistry, NonceCounter, ReplayWindow
+from core.crypto_transport import (
+    COUNTER_WINDOW_BACK,
+    CryptoTransport,
+    NodeRegistry,
+    NonceCounter,
+    ReplayWindow,
+)
+from core.replay_state import ReplayStateStore
 from crypto_layer.ed25519_sign import generate_keypair
 from crypto_layer import vtrc_bundle
 from crypto_layer.vtrc_bundle import (
@@ -67,6 +75,21 @@ def live(tmp_path):
     tx = CryptoTransport(signing_key, key, NODE, registry,
                          nonce_counter=NonceCounter(NODE, tmp_path / "nonce.db"))
     return tx, (lambda: CryptoTransport(signing_key, key, NODE, registry))
+
+
+@pytest.fixture
+def persistent_live(tmp_path):
+    """Como `live`, pero cada receptor abre el mismo ReplayStateStore (H1):
+    reiniciar el receptor conserva su estado antirreplay."""
+    key = CryptoTransport.generate_symmetric_key()
+    signing_key = CryptoTransport.generate_keypair()
+    registry = NodeRegistry()
+    tx = CryptoTransport(signing_key, key, NODE, registry,
+                         nonce_counter=NonceCounter(NODE, tmp_path / "nonce.db"))
+    db = tmp_path / "replay.db"
+    ReplayStateStore.initialize(db, window_back=COUNTER_WINDOW_BACK, new_receiver=True).close()
+    return tx, (lambda: CryptoTransport(signing_key, key, NODE, registry,
+                                        replay_store=ReplayStateStore(db)))
 
 
 # ---------------------------------------------------------------- G10
@@ -152,17 +175,42 @@ class TestLiveReplayAcrossRestart:
         assert all(rx.unpack(b).verified for b in captured)
         assert not any(rx.unpack(b).verified for b in captured)
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G2: ReplayWindow vive en memoria; tras reiniciar el receptor, todo "
-        "el tráfico capturado vuelve a aceptarse si se reinyecta en orden "
-        "ascendente"))
-    def test_replay_rejected_after_receiver_restart_end_to_end(self, live):
-        tx, new_receiver = live
+    def test_replay_rejected_after_receiver_restart_end_to_end(self, persistent_live):
+        # G2, cerrada en H1 con ReplayStateStore.
+        tx, new_receiver = persistent_live
         rx = new_receiver()
         captured = [tx.pack({"v": i}) for i in range(20)]
         assert all(rx.unpack(b).verified for b in captured)
         restarted = new_receiver()
         assert not any(restarted.unpack(b).verified for b in captured)
+        assert restarted.unpack(tx.pack({"v": "legit"})).verified is True
+
+    def test_old_replay_after_restart_rejected_with_store(self, persistent_live):
+        tx, new_receiver = persistent_live
+        rx = new_receiver()
+        old = tx.pack({"v": 0})
+        assert rx.unpack(old).verified is True
+        restarted = new_receiver()
+        assert restarted.unpack(old).verified is False
+        after = [tx.pack({"v": i}) for i in range(200)]
+        assert sum(restarted.unpack(b).verified for b in after) == 200
+
+    def test_control_in_memory_receiver_forgets_after_restart(self, live):
+        # Sin replay_store, el receptor sigue en memoria: es el modo que G2
+        # describía y que un receptor real no debe usar.
+        tx, new_receiver = live
+        rx = new_receiver()
+        captured = [tx.pack({"v": i}) for i in range(5)]
+        assert all(rx.unpack(b).verified for b in captured)
+        assert all(new_receiver().unpack(b).verified for b in captured)
+
+    def test_store_and_window_are_exclusive(self, tmp_path):
+        db = tmp_path / "r.db"
+        ReplayStateStore.initialize(db, window_back=5, new_receiver=True).close()
+        with pytest.raises(ValueError, match="excluyentes"):
+            CryptoTransport(CryptoTransport.generate_keypair(),
+                            CryptoTransport.generate_symmetric_key(), NODE, NodeRegistry(),
+                            replay_window=ReplayWindow(), replay_store=ReplayStateStore(db))
 
     def test_old_replay_after_restart_does_not_block_legit_traffic(self, live):
         # M3. Cerrada con G17 en P2.5-b: el frame viejo todavía se acepta

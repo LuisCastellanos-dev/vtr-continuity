@@ -47,6 +47,13 @@ import nacl.signing
 import nacl.secret
 import nacl.utils
 
+from core.replay_state import (
+    ReplayScope,
+    ReplayStateStore,
+    encryption_key_epoch,
+    signing_key_id,
+)
+
 logger = logging.getLogger(__name__)
 
 MAX_LORA_FRAME_BYTES = 222
@@ -298,6 +305,7 @@ class CryptoTransport:
         node_id: bytes,
         registry: NodeRegistry,
         replay_window: ReplayWindow | None = None,
+        replay_store: "ReplayStateStore | None" = None,
         nonce_counter: NonceCounter | None = None,
     ) -> None:
         if signing_key is None:
@@ -316,7 +324,13 @@ class CryptoTransport:
         self._box = nacl.secret.SecretBox(symmetric_key)
         self._node_id = node_id
         self._registry = registry
+        if replay_window is not None and replay_store is not None:
+            raise ValueError("replay_window y replay_store son excluyentes")
+        # Sin replay_store, el estado antirreplay vive en memoria y se pierde
+        # al reiniciar (G2). Un receptor real debe pasar un ReplayStateStore (H1).
         self._replay = replay_window or ReplayWindow()
+        self._replay_store = replay_store
+        self._enc_epoch = encryption_key_epoch(symmetric_key)
         self._nonce_counter = nonce_counter
         self._registry.register(node_id, bytes(self._verify_key))
 
@@ -494,7 +508,7 @@ class CryptoTransport:
             return rejected
         if not self.verify(compressed, bundle.signature, bundle.node_id):
             return rejected
-        if not self._replay.check_and_record(bundle.node_id, bundle.counter):
+        if not self._check_replay(bundle):
             return rejected
         try:
             decompressed = self.decompress(compressed)
@@ -503,6 +517,15 @@ class CryptoTransport:
         except ValueError:
             return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
         return DecryptedBundle(payload=payload, node_id=bundle.node_id, counter=bundle.counter, verified=True)
+
+    def _check_replay(self, bundle: EncryptedBundle) -> bool:
+        if self._replay_store is None:
+            return self._replay.check_and_record(bundle.node_id, bundle.counter)
+        public_key = self._registry.get_public_key(bundle.node_id)
+        if public_key is None:
+            return False
+        scope = ReplayScope("live", bundle.node_id, signing_key_id(public_key), self._enc_epoch)
+        return self._replay_store.check_and_record(scope, bundle.counter)
 
     @staticmethod
     def _counter_matches_nonce(bundle: EncryptedBundle) -> bool:

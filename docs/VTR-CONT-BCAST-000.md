@@ -30,8 +30,8 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 
 | # | Brecha | Efecto en difusión | Prueba (P1) |
 |---|---|---|---|
-| G1 | `CounterVerificationStore` rechaza todo contador ≤ máximo visto | Un bundle legítimo tardío o desordenado se pierde como si fuera replay | `test_late_unseen_counter_accepted` |
-| G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado; medido en P2.5: todo el tráfico capturado se reacepta, y reinyectar un frame viejo bloquea después el tráfico legítimo | `test_replay_rejected_after_receiver_restart`; de extremo a extremo en `test_contract_gaps.py` (P2.5) |
+| G1 | `CounterVerificationStore` rechaza todo contador ≤ máximo visto | Un bundle legítimo tardío o desordenado se pierde como si fuera replay | `test_late_unseen_counter_accepted` — **cerrada en H1** (`ReplayStateStore` en el camino de difusión; Q-02 sigue estricto) |
+| G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado; medido en P2.5: todo el tráfico capturado se reacepta, y reinyectar un frame viejo bloquea después el tráfico legítimo | `test_replay_rejected_after_receiver_restart`; de extremo a extremo en `test_contract_gaps.py` (P2.5) — **cerrada en H1** (`ReplayStateStore`) |
 | G3 | Sin corrección de errores (FEC) | Perder un fragmento impide reconstruir hasta la siguiente repetición | `test_bundle_completes_with_one_fragment_lost` |
 | G4 | Bundles incompletos se purgan a los 900 s | Un carrusel con periodo mayor nunca completa el bundle; además, a 1 % de ciclo de trabajo, 900 s alcanzan para unos 8 frames | `test_partial_bundle_survives_until_carousel_repeat` — **cerrada en P2.3** |
 | G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B; además, con el tamaño de fragmento aleatorio (64–216 B) la capacidad real dependía del azar (ver nota) | Lo declarado no cabe en el fragmentador, y entre 16 320 B y 55 080 B el mismo bundle podía fragmentarse o rechazarse | `test_declared_dtn_limit_fits_fragmenter` — **cerrada en P2.2** |
@@ -80,6 +80,18 @@ Nota sobre G17 (P2.5-b). `ReplayWindow` ya no rechaza un contador autenticado po
 
 Pruebas de aceptación G17-T01 a T10 en `TestForwardJumpContract` (`test_contract_gaps.py`): pérdidas de 10, 11, 100 y 1 000 frames; salto autenticado aceptado con anomalía; salto no autenticado rechazado con el estado intacto; replay dentro y detrás de la ventana rechazados; contador cerca de 2⁶⁴−1; salto a 2⁶³ con estado acotado. T10 son las pruebas de G10 y G11, que siguen pasando. Condición del revisor: mientras G10-b siga abierta, quien tenga la llave simétrica compartida puede adelantar la ventana a voluntad, así que la corrección no se aprueba para producción hasta cerrar G10-b.
 
+Nota sobre H1. Tras la reorientación aprobada (H1–H5), Q-04 y Q-06 quedan como historial y se sustituyen por un solo `ReplayStateStore` en `core/replay_state.py`: SQLite en WAL con `synchronous=FULL` comprobados al abrir; ámbito `(transporte, node_id, signing_key_id, encryption_key_epoch)`, con `NO_ENCRYPTION_EPOCH` para `.vtrc`; `top` y un `floor` que nunca baja; base que no se crea al abrirla; `initialize()` explícito que exige pisos si el receptor perdió su estado; error de escritura sin admisión; `BEGIN IMMEDIATE`. `CryptoTransport` lo usa con `replay_store=`; `admit_vtrc()` verifica un `.vtrc` antes de registrar su contador. `scripts/measure_live_replay.py` mide ambos modos:
+
+| Medición | Memoria | Persistente (H1) |
+|---|---|---|
+| M0. Legítimos | 20/20 | 20/20 |
+| M1. Replay en el mismo proceso | 0/20 | 0/20 |
+| M2. Replay tras reiniciar | 20/20 | **0/20** |
+| M3. Legítimos tras reinyectar un frame viejo | 200/200 | 200/200 |
+| M4. 8 a 11 frames perdidos seguidos | 200/200 | 200/200 |
+
+Limitaciones registradas: sin `replay_store`, `CryptoTransport` sigue en memoria por compatibilidad con las pruebas existentes (un receptor real debe pasar el almacén); el tamaño de ventana de difusión (Q-04 §3.8) se fija en H4 con mediciones; G10-b sigue abierta (H2), así que en el transporte en vivo el contador sigue autenticado solo ante el grupo; custodia, recibos y recuperación por retos quedan diferidos; G14, G15, G16 y G18 siguen abiertas.
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -121,12 +133,12 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.2 | Capacidad determinista del fragmentador (55 080 B) y límite declarado alineado, con valores frontera | G5 (cerrada) |
 | P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 (cerrada) |
 | P1-ter | Pruebas de brecha G15 y G16, `xfail(strict=True)`, sin corrección. G14 se fija en P2.4 (Q04-T17) | — |
-| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
+| P2.4 | Sustituido por H1 | — |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
 | P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Para producción, condicionado a G10-b | G17 (cerrada) |
-| Q-06 | Decisión sobre G2 en el transporte en vivo: `docs/VTR-ARCH-DECISIONS-003.md` rev. 2 (E0, en revisión) | — |
+| Q-06 | Historial; G2 se resolvió con H1 | — |
 | P1-quater | Prueba de brecha G18, `xfail(strict=True)` | — |
-| P2.5-c | `LiveReplayStore`, `custody_receipts` y ACK autenticado sobre las primitivas de P2.4; requiere Q-06 aprobada | G2, G18 (red) |
+| H1 | `ReplayStateStore` (`core/replay_state.py`): estado antirreplay persistente compartido por difusión y en vivo | G1, G2 (cerradas) |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | P2.7 | Firma que cubra `counter` y `node_id`, con la suite de Q-05; formato v2 | G10-b, G12 |

@@ -10,11 +10,15 @@ Mide, sin modificar código, qué acepta un receptor en vivo:
 
 Reiniciar el receptor = crear un CryptoTransport nuevo con las mismas
 llaves. El emisor usa un NonceCounter persistente en un directorio
-temporal. Uso, desde la raíz del repositorio:
+temporal. Se mide en dos modos:
+  memoria      ReplayWindow en memoria (sin replay_store)
+  persistente  ReplayStateStore en disco (H1); cada receptor reabre la base
+
+Uso, desde la raíz del repositorio:
 
     python3 scripts/measure_live_replay.py
 
-Referencia: docs/VTR-CONT-BCAST-000.md (G2, G17, P2.5)
+Referencia: docs/VTR-CONT-BCAST-000.md (G2, G17, P2.5, H1)
 """
 
 from __future__ import annotations
@@ -33,29 +37,35 @@ from core.crypto_transport import (  # noqa: E402
     NodeRegistry,
     NonceCounter,
 )
+from core.replay_state import ReplayStateStore  # noqa: E402
 
 NODE = bytes.fromhex("0102030405060708")
 CAPTURED = 20
 AFTER = 200
 
 
-def main() -> None:
-    logging.disable(logging.CRITICAL)
+def run(mode: str) -> None:
     with tempfile.TemporaryDirectory() as d:
         key = CryptoTransport.generate_symmetric_key()
         signing_key = CryptoTransport.generate_keypair()
         registry = NodeRegistry()
         tx = CryptoTransport(signing_key, key, NODE, registry,
                              nonce_counter=NonceCounter(NODE, Path(d) / "nonce.db"))
+        db = Path(d) / "replay.db"
+        if mode == "persistente":
+            ReplayStateStore.initialize(db, window_back=COUNTER_WINDOW_BACK,
+                                        new_receiver=True).close()
 
         def receiver() -> CryptoTransport:
+            if mode == "persistente":
+                return CryptoTransport(signing_key, key, NODE, registry,
+                                       replay_store=ReplayStateStore(db))
             return CryptoTransport(signing_key, key, NODE, registry)
 
         def accepted(rx, bundles) -> int:
             return sum(rx.unpack(b).verified for b in bundles)
 
-        print(f"ReplayWindow: back={COUNTER_WINDOW_BACK} forward={COUNTER_WINDOW_FORWARD}")
-
+        print(f"--- modo {mode}")
         captured = [tx.pack({"seq": i}) for i in range(CAPTURED)]
         rx = receiver()
         print(f"M0  legítimos aceptados                      {accepted(rx, captured)}/{CAPTURED}")
@@ -76,6 +86,13 @@ def main() -> None:
                 tx.pack({"seq": i})
             after = [tx.pack({"seq": f"after-{i}"}) for i in range(AFTER)]
             print(f"M4  perdidos={lost:2d} seguidos -> legítimos aceptados  {accepted(rx, after)}/{AFTER}")
+
+
+def main() -> None:
+    logging.disable(logging.CRITICAL)
+    print(f"ReplayWindow: back={COUNTER_WINDOW_BACK} forward={COUNTER_WINDOW_FORWARD}")
+    run("memoria")
+    run("persistente")
 
 
 if __name__ == "__main__":

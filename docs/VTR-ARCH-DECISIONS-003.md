@@ -1,5 +1,7 @@
 # Decisión arquitectónica — Q-06: estado antirreplay persistente del transporte en vivo
 
+> **Historial.** Sustituido por H1 (`core/replay_state.py`, `ReplayStateStore`) tras la reorientación H1–H5. Se conserva como registro del diseño; no se amplía.
+
 > **Revisión 2.** Atiende Q06-R01 a Q06-R06 de la revisión 1. Sin código.
 > **Origen:** brecha G2 (`docs/VTR-CONT-BCAST-000.md`), medida en P2.5.
 > **Relación:** reutiliza las primitivas de persistencia de Q-04

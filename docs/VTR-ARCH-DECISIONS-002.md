@@ -1,5 +1,7 @@
 # Decisión arquitectónica — Q-04: contratos antirreplay por transporte
 
+> **Historial.** Sustituido por H1 (`core/replay_state.py`, `ReplayStateStore`) tras la reorientación H1–H5. Se conserva como registro del diseño; no se amplía.
+
 > **Revisión 2.** Atiende las observaciones Q04-R01 a Q04-R07 de la
 > revisión 1 y la resolución de Q04-D1. Sin código.
 > **Origen:** brecha G1 de `docs/VTR-CONT-BCAST-000.md`.
