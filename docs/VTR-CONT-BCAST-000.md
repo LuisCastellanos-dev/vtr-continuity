@@ -36,7 +36,7 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 | G4 | Bundles incompletos se purgan a los 900 s | Un carrusel con periodo mayor nunca completa el bundle; además, a 1 % de ciclo de trabajo, 900 s alcanzan para unos 8 frames | `test_partial_bundle_survives_until_carousel_repeat` — **cerrada en P2.3** |
 | G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B; además, con el tamaño de fragmento aleatorio (64–216 B) la capacidad real dependía del azar (ver nota) | Lo declarado no cabe en el fragmentador, y entre 16 320 B y 55 080 B el mismo bundle podía fragmentarse o rechazarse | `test_declared_dtn_limit_fits_fragmenter` — **cerrada en P2.2** |
 | G6 | Los estados de custodia suponen acuse de recibo | Sin canal de retorno no existe `ACKED`; faltan estados del receptor | Diseño |
-| G7 | Fragmentos sin autenticar; el primero en llegar gana | Un fragmento falso con el mismo índice bloquea al legítimo y envenena el bundle aunque el carrusel lo repita | `test_forged_fragment_does_not_poison_bundle` |
+| G7 | Fragmentos sin autenticar; el primero en llegar gana | Un fragmento falso con el mismo índice bloquea al legítimo y envenena el bundle aunque el carrusel lo repita | `test_forged_fragment_does_not_poison_bundle` — **cerrada en H4** en el camino de difusión (`BroadcastReceiver` compara cada fragmento con el manifiesto firmado); `FragmentStore` sigue sin autenticar |
 | G8 | Autenticidad frente a vigencia | Un receptor aislado no sabe si tiene la versión más reciente | Diseño |
 | G9 | `bundle_id` de 16 bits sin ámbito por emisor | Dos emisores con el mismo `bundle_id` mezclarían fragmentos en un receptor común | Diseño |
 
@@ -96,6 +96,19 @@ Nota sobre H2. `pack()` obtiene el nonce y el `counter` antes de firmar, y el no
 
 Nota sobre H3. `.vtrc` v2 añade `suite_id` (0x01 = Ed25519 + ML-DSA-65) al encabezado y firma dos veces el mismo mensaje, `VTRC-v2-SIG:` ‖ encabezado ‖ payload ‖ metadatos tal como se reciben; ML-DSA-65 usa además el contexto FIPS 204 `VTRC-v2`. Verificar exige la suite esperada y las dos firmas; una sola válida no basta, y un bundle v1 nunca se acepta como v2 ni al revés. El `counter` se limita a 1 … 2⁶³−1 y los metadatos deben ser un objeto JSON UTF-8 sin claves duplicadas. ML-DSA-65 viene de `cryptography` ≥ 49 (probado con 49.0 y 50.0), cuyas ruedas incluyen su propio OpenSSL, así que no depende del OpenSSL del sistema. Tamaño fijo por bundle: 36 B de encabezado + 64 B + 3 309 B de firmas = 3 409 B, unos 16 frames de 216 B. Tiempos orientativos en el entorno de desarrollo (no en hardware de campo): firmar ≈ 1 ms, verificar ≈ 0.3 ms. v1 no cambia (Q-02, USB congelado), así que G15 y G16 siguen abiertas solo en v1.
 
+Nota sobre H4. El emisor fragmenta el payload tal cual y firma una sola vez un manifiesto (`.vtrc` v2, Ed25519 + ML-DSA-65) con el SHA-256 de cada fragmento y del payload completo; el manifiesto viaja en fragmentos con el bit alto del `bundle_id`. El receptor verifica el manifiesto, compara cada fragmento de datos con su hash (un fragmento falso se descarta y no bloquea al legítimo: G7), comprueba el hash del payload y solo entonces registra el `counter` del manifiesto en `ReplayStateStore`, así que repetir el carrusel o reiniciar no entrega dos veces. Antes de tener el manifiesto, los fragmentos se guardan en un búfer acotado. `scripts/audio_carousel.py` hace la cadena completa por audio sin emisión de radio: frames en base64 → `minimodem --tx` (Bell 202, 1 200 baud) → WAV → pérdida o ruido simulados → `minimodem --rx` → receptor. Mediciones en el entorno de desarrollo (semilla 1, sin frames fantasma en estas corridas):
+
+| Corrida | Frames manifiesto / datos por vuelta | Audio total | Entregado en | SHA-256 |
+|---|---|---|---|---|
+| 4 KiB, canal limpio | 35 / 32 | 168 s | vuelta 1 | coincide |
+| 4 KiB, 10 % de frames perdidos | 33 / 31 | 434 s | vuelta 3 | coincide |
+| 4 KiB, ruido 0.5 | 34 / 30 | 161 s | vuelta 1 | coincide |
+| 4 KiB, ruido 1.0 | 32 / 28 | 301 s | vuelta 2 (5 líneas mal decodificadas) | coincide |
+| 16 KiB, canal limpio | 51 / 119 | 426 s | vuelta 1 | coincide |
+| 4 KiB, ruido 2.0 | — | 444 s | no entregado (679 líneas ilegibles) | — |
+
+Hallazgo: para objetos pequeños la firma híbrida domina el canal. Con 4 KiB, el manifiesto ocupa más frames que los datos (≈ 52 %), porque las firmas fijas suman 3 409 B y los fragmentos tienen tamaño aleatorio (64–216 B, ≈ 140 B en promedio). Con 16 KiB baja a ≈ 30 %. Opciones a medir antes de optimizar: agrupar varios objetos bajo un manifiesto, hashes truncados a 16 B, y fragmentos del manifiesto a tamaño fijo. Límites: el receptor guarda el reensamblado en memoria y acepta un solo emisor (G9 sigue abierta); sin FEC (G3), cada pérdida espera otra vuelta; el audio no es todavía una prueba de radio: el tiempo de aire real depende de la modulación y del ciclo de trabajo que se use.
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -106,7 +119,7 @@ Encontradas al verificar que un paquete no autenticado no pueda modificar el est
 | G10-b | La firma no cubre el `counter` | Quien tiene la llave simétrica compartida puede volver a cifrar un contenido firmado legítimo con un nonce y un `counter` nuevos | `test_reencrypted_replay_by_key_holder_rejected` — **cerrada en H2** (la firma cubre `node_id`, `counter` y la época de la llave de grupo) |
 | G11 | `unpack()` registra el `counter` antes de descifrar y verificar | Paquetes falsos con contadores crecientes desplazan la ventana; el siguiente paquete legítimo se rechaza por antiguo | `test_forged_packets_do_not_shift_window` — **cerrada en P2.1** |
 | G12 | `.vtrc` v1 fija la firma como Ed25519 de 64 bytes, sin identificador de suite | Cambiar de algoritmo obliga a romper el formato | `test_bundle_declares_its_suite` — **cerrada en H3** para `.vtrc` v2 (`suite_id` firmado); v1 congelado |
-| G13 | Presupuesto de firma en RF | Con 216 B útiles por trama, una firma ML-DSA-44 (2 420 B) ocupa 12 tramas y una ML-DSA-87 (4 627 B) 22; Ed25519 (64 B) cabe en una | Diseño |
+| G13 | Presupuesto de firma en RF | Con 216 B útiles por trama, una firma ML-DSA-44 (2 420 B) ocupa 12 tramas y una ML-DSA-87 (4 627 B) 22; Ed25519 (64 B) cabe en una | Diseño — medido en H4: con ML-DSA-65 el manifiesto firmado ocupa unos 31–35 frames para 4 KiB de datos (ver nota H4) |
 | G14 | Contratos antirreplay separados para USB y difusión (Q04-D1, opción A) | Un mismo `.vtrc` puede aceptarse una vez por cada camino; un bundle capturado de la radio puede entregarse por USB | Se fija en P2.4 como Q04-T17: necesita `BroadcastReplayStore`, que aún no existe; cierre con Q-04.1 |
 | G15 | `verify_bundle` reconstruye los metadatos desde el JSON parseado en lugar de usar los bytes recibidos | Variantes del mismo JSON (orden de claves, espacios, escapes, claves duplicadas) verifican con la misma firma: el formato es maleable en los metadatos | `test_non_canonical_metadata_rejected` (P1-ter, cuatro variantes) — **cerrada en H3** para v2 (se firman y verifican los bytes recibidos); sigue abierta en v1 (USB, congelado) |
 | G16 | `.vtrc` admite `counter` hasta 2⁶⁴−1, pero `CounterVerificationStore` y `NonceCounter` lo guardan como `INTEGER` de SQLite con signo | Con `counter ≥ 2⁶³`, `check_and_record` lanza `OverflowError` en lugar de rechazar | `test_out_of_range_counter_rejected_without_exception` (P1-ter, 2⁶³ y 2⁶⁴−1) — v2 limita el `counter` a 1 … 2⁶³−1 (H3); sigue abierta en v1 |
@@ -147,6 +160,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | H3 | `.vtrc` v2 (`crypto_layer/vtrc_v2.py`): suite declarada, Ed25519 + ML-DSA-65 sobre los bytes recibidos, ambas obligatorias; `admit_vtrc_v2()` | G12, G15 (v2) |
+| H4 | Manifiesto firmado y receptor de difusión (`core/broadcast.py`); carrusel por audio con minimodem (`scripts/audio_carousel.py`) | G7 (difusión) |
 | P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nuevo formato de trama; manifiesto firmado con lista de hashes de fragmentos, que además amortiza el costo de firmas grandes en RF | G3, G7, G9, G13 |
 | P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio | Validación de la cadena |
 

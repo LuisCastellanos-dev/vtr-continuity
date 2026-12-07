@@ -310,9 +310,10 @@ class TestDeclaredSizeVsFragmenterCapacity:
 
 class TestForgedFragment:
     @pytest.mark.xfail(strict=True, reason=(
-        "G7: los fragmentos no se autentican y el primero en llegar gana; un "
-        "fragmento falso con el mismo índice bloquea al legítimo y envenena "
-        "el bundle aunque el carrusel lo repita"))
+        "G7 en FragmentStore: guarda fragmentos sin autenticar y el primero "
+        "en llegar gana. El camino de difusión ya no depende de esto: "
+        "BroadcastReceiver (H4) compara cada fragmento con el manifiesto "
+        "firmado; ver core/tests/test_broadcast.py"))
     def test_forged_fragment_does_not_poison_bundle(self, fragmenter, frag_store):
         data = secrets.token_bytes(PAYLOAD_MAX * 3)
         real = _real(fragmenter.fragment(4, data))
