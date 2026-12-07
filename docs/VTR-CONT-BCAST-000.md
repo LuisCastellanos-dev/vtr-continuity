@@ -1,6 +1,6 @@
 # VTR-CONT-BCAST-000 — Trazabilidad: difusión unidireccional sobre Continuity
 
-Estado: P0 (trazabilidad) + P1 (pruebas de brecha) · Base: commit `fc99a1f` · Fecha: 2026-12-06
+Estado: P0 (trazabilidad) + P1 y P1-bis (pruebas de brecha) · Base: commit `fc99a1f` · Fecha: 2026-12-06
 
 ## 1. Origen y objetivo
 
@@ -40,17 +40,52 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 | G8 | Autenticidad frente a vigencia | Un receptor aislado no sabe si tiene la versión más reciente | Diseño |
 | G9 | `bundle_id` de 16 bits sin ámbito por emisor | Dos emisores con el mismo `bundle_id` mezclarían fragmentos en un receptor común | Diseño |
 
+### 3.1 Brechas en contratos compartidos por todos los transportes
+
+Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
+
+| # | Brecha | Efecto | Prueba (P1-bis) |
+|---|---|---|---|
+| G10 | La firma de `CryptoTransport` cubre solo el contenido; el `counter` de `EncryptedBundle` no está autenticado ni ligado al nonce | Un paquete repetido con el `counter` editado pasa la ventana y se acepta como válido | `test_replay_with_edited_counter_rejected` |
+| G11 | `unpack()` registra el `counter` antes de descifrar y verificar | Paquetes falsos con contadores crecientes desplazan la ventana; el siguiente paquete legítimo se rechaza por antiguo | `test_forged_packets_do_not_shift_window` |
+| G12 | `.vtrc` v1 fija la firma como Ed25519 de 64 bytes, sin identificador de suite | Cambiar de algoritmo obliga a romper el formato | `test_bundle_declares_its_suite` |
+| G13 | Presupuesto de firma en RF | Con 216 B útiles por trama, una firma ML-DSA-44 (2 420 B) ocupa 12 tramas y una ML-DSA-87 (4 627 B) 22; Ed25519 (64 B) cabe en una | Diseño |
+
+Pruebas en `core/tests/test_contract_gaps.py`, con el mismo esquema `xfail(strict=True)` y un control por brecha.
+
+Invariantes que ningún transporte puede debilitar:
+
+| Invariante | Estado en `fc99a1f` |
+|---|---|
+| Verificar autenticidad antes de modificar el estado antirreplay | No se cumple (G11) |
+| El contador está ligado criptográficamente al contenido o al nonce | No se cumple (G10) |
+| Si el estado antirreplay se corrompe, el receptor deja de aceptar y no reinicia la ventana en silencio | No definido |
+| El ámbito de la ventana es emisor autenticado + generación de llave | Solo `node_id` (G9) |
+| El objeto declara su suite criptográfica | No se cumple (G12) |
+
 Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(strict=True)`: mientras la brecha exista aparecen como XFAIL y el CI sigue en verde; cuando una corrección la cierre, la prueba pasa, `strict` la convierte en fallo y hay que quitar la marca. Cada prueba de brecha tiene a su lado un control que ya pasa y que las correcciones no deben romper.
 
 ## 4. Plan
 
-| Fase | Contenido | Cierra |
+| Paso | Contenido | Cierra |
 |---|---|---|
 | P0 | Este documento | — |
-| P1 | Pruebas de brecha (`xfail` estrictas) | — |
-| P2 | Antirreplay persistente con conjunto de contadores vistos y ventana; retención de parciales configurable por transporte; estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno); límite de tamaño alineado con la configuración | G1, G2, G4, G5, G6 |
-| P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nueva versión de formato de trama; deduplicación que no deje ganar al primer fragmento (p. ej., lista de hashes de fragmentos en un manifiesto firmado) | G3, G7, G9 |
-| P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio, con pérdidas, duplicados, alteraciones y recepción tardía inyectados | Validación de la cadena |
+| P1 | Pruebas de brecha de difusión (`test_broadcast_gaps.py`) | — |
+| P1-bis | Pruebas de brecha de contratos compartidos (`test_contract_gaps.py`) | — |
+| P2.1 | Registrar el contador solo después de verificar; sin cambio de formato | G11 |
+| P2.2 | Límite de tamaño alineado con la capacidad del fragmentador, con valores frontera | G5 |
+| P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 |
+| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta) | G1 |
+| P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección | G2 (decisión) |
+| P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
+| Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
+| P2.7 | Contador ligado al nonce y a la firma, con la suite de Q-05; formato v2 | G10, G12 |
+| P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nuevo formato de trama; manifiesto firmado con lista de hashes de fragmentos, que además amortiza el costo de firmas grandes en RF | G3, G7, G9, G13 |
+| P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio | Validación de la cadena |
+
+Disposición de G3, G7 y G9: diferidas a P3 porque requieren un formato de trama nuevo. Una brecha solo se considera cerrada cuando su prueba pasa y se retira la marca `xfail`.
+
+Ningún cambio de algoritmo de firma se hace antes de Q-05. Sustituir Ed25519 por ECDSA P-384 no resuelve el riesgo cuántico y repetiría el problema de un algoritmo fijo en el formato.
 
 Fuera de alcance por ahora: criptografía poscuántica (PyNaCl no ofrece ML-KEM/ML-DSA), recuperación semántica y registros alternativos (afectan seguridad funcional), mirrors, HF y bandas de radioaficionado.
 
@@ -61,6 +96,6 @@ El camino de radio de Continuity es LoRa en la banda ISM de 915 MHz. Antes de cu
 ## 6. Cómo reproducir
 
 ```sh
-python3 -m pytest core/tests/test_broadcast_gaps.py -rxX -v
-python3 -m pytest core/tests/test_broadcast_gaps.py --runxfail -q --tb=line   # muestra la aserción que falla en cada brecha
+python3 -m pytest core/tests/test_broadcast_gaps.py core/tests/test_contract_gaps.py -rxX -v
+python3 -m pytest core/tests/test_broadcast_gaps.py core/tests/test_contract_gaps.py --runxfail -q --tb=line   # muestra la aserción que falla en cada brecha
 ```
