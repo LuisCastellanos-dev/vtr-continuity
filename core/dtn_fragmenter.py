@@ -69,6 +69,10 @@ DEFAULT_GHOST_JITTER_MAX = 2.0
 
 FLAG_GHOST = 0x01
 
+# Bytes que ocupa en FragmentStore un bundle de capacidad máxima: cada
+# fragmento se guarda con su padding (PAYLOAD_MAX bytes).
+MAX_BUNDLE_STORAGE = MAX_FRAGMENTS * PAYLOAD_MAX
+
 
 @dataclass
 class Fragment:
@@ -420,17 +424,64 @@ class FragmentStore:
         self,
         db_path: Path | str,
         bundle_timeout: float = DEFAULT_BUNDLE_TIMEOUT,
+        max_bundles: int | None = None,
+        max_bytes: int | None = None,
     ) -> None:
         if not db_path:
             raise ValueError("db_path no puede ser vacío")
         if bundle_timeout <= 0:
             raise ValueError("bundle_timeout debe ser > 0")
+        if max_bundles is not None and (
+                not isinstance(max_bundles, int) or isinstance(max_bundles, bool)
+                or max_bundles < 1):
+            raise ValueError("max_bundles debe ser int >= 1")
+        if max_bytes is not None and (
+                not isinstance(max_bytes, int) or isinstance(max_bytes, bool)
+                or max_bytes < MAX_BUNDLE_STORAGE):
+            raise ValueError(
+                f"max_bytes debe ser int >= {MAX_BUNDLE_STORAGE} "
+                "(un bundle de capacidad máxima)")
 
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._timeout = bundle_timeout
+        self._max_bundles = max_bundles
+        self._max_bytes = max_bytes
         self._local = threading.local()
         self._init_db()
+
+    @classmethod
+    def from_config(
+        cls, db_path: Path | str, config: dict[str, Any], transport: str,
+    ) -> "FragmentStore":
+        """
+        Construye el almacén con la retención de parciales del transporte.
+
+        Lee `rf.<transport>.partial_bundles` (retention_seconds, max_bundles,
+        max_bytes) del rf_config.yaml ya cargado. La retención se mide desde
+        el primer fragmento recibido y no puede exceder dtn.max_ttl_seconds.
+        Sin esa sección, falla: un transporte sin política explícita no
+        debe heredar el valor por defecto de 900 s (VTR-CONT-BCAST-000, G4).
+        """
+        try:
+            section = config["rf"][transport]["partial_bundles"]
+        except (KeyError, TypeError):
+            raise ValueError(
+                f"rf.{transport}.partial_bundles no está definido") from None
+        retention = section.get("retention_seconds")
+        if not isinstance(retention, (int, float)) or isinstance(retention, bool) \
+                or retention <= 0:
+            raise ValueError("retention_seconds debe ser un número > 0")
+        max_ttl = config.get("dtn", {}).get("max_ttl_seconds")
+        if isinstance(max_ttl, (int, float)) and retention > max_ttl:
+            raise ValueError(
+                f"retention_seconds ({retention}) excede dtn.max_ttl_seconds ({max_ttl})")
+        return cls(
+            db_path=db_path,
+            bundle_timeout=float(retention),
+            max_bundles=section.get("max_bundles"),
+            max_bytes=section.get("max_bytes"),
+        )
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -480,8 +531,11 @@ class FragmentStore:
             return False
 
         conn = self._get_conn()
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE")
         try:
+            if not self._make_room(conn, fragment):
+                conn.execute("COMMIT")
+                return False
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO fragments
@@ -509,6 +563,63 @@ class FragmentStore:
                 fragment.bundle_id, fragment.frag_index,
             )
         return stored
+
+    def _make_room(self, conn: sqlite3.Connection, fragment: Fragment) -> bool:
+        """
+        Aplica max_bundles y max_bytes antes de guardar un fragmento.
+
+        Si no hay espacio, elimina primero los bundles parciales más antiguos
+        (por su primer fragmento), igual que la política FIFO de
+        storage.guardian. Nunca elimina el bundle al que pertenece el
+        fragmento. Devuelve False si el fragmento no cabe ni así.
+        """
+        if self._max_bundles is None and self._max_bytes is None:
+            return True
+        exists = conn.execute(
+            "SELECT 1 FROM fragments WHERE bundle_id = ? AND frag_index = ?",
+            (fragment.bundle_id, fragment.frag_index),
+        ).fetchone()
+        if exists:
+            return True                      # duplicado: no ocupa más espacio
+
+        frag_bytes = len(fragment.data)
+        while True:
+            row = conn.execute(
+                """
+                SELECT COUNT(DISTINCT bundle_id) AS bundles,
+                       COALESCE(SUM(LENGTH(data)), 0) AS bytes,
+                       SUM(bundle_id = ?) AS own
+                FROM fragments
+                """,
+                (fragment.bundle_id,),
+            ).fetchone()
+            new_bundle = not row["own"]
+            over_count = (self._max_bundles is not None and new_bundle
+                          and row["bundles"] >= self._max_bundles)
+            over_bytes = (self._max_bytes is not None
+                          and row["bytes"] + frag_bytes > self._max_bytes)
+            if not (over_count or over_bytes):
+                return True
+            oldest = conn.execute(
+                """
+                SELECT bundle_id FROM fragments
+                WHERE bundle_id != ?
+                GROUP BY bundle_id
+                ORDER BY MIN(received_at) ASC, bundle_id ASC
+                LIMIT 1
+                """,
+                (fragment.bundle_id,),
+            ).fetchone()
+            if oldest is None:
+                logger.warning(
+                    "[frag_store] fragmento descartado bundle_id=%d: excede "
+                    "max_bytes por sí solo", fragment.bundle_id)
+                return False
+            conn.execute("DELETE FROM fragments WHERE bundle_id = ?",
+                         (oldest["bundle_id"],))
+            logger.warning(
+                "[frag_store] límite de almacenamiento — bundle parcial %d "
+                "eliminado (FIFO)", oldest["bundle_id"])
 
     def is_complete(self, bundle_id: int) -> bool:
         """Retorna True si todos los fragmentos del bundle fueron recibidos."""

@@ -19,6 +19,7 @@ VTR — Vector Telemetry Research © 2026
 
 from __future__ import annotations
 
+import math
 import secrets
 from pathlib import Path
 
@@ -29,6 +30,8 @@ import core.dtn_fragmenter as dtn
 from core.crypto_transport import ReplayWindow
 from core.dtn_fragmenter import (
     DEFAULT_BUNDLE_TIMEOUT,
+    FRAME_SIZE,
+    MAX_BUNDLE_STORAGE,
     MAX_FRAGMENTS,
     PAYLOAD_MAX,
     BundleFragmenter,
@@ -113,25 +116,136 @@ class TestForwardErrorCorrection:
 
 # ---------------------------------------------------------------- G4
 
+def _rf_config() -> dict:
+    return yaml.safe_load((REPO_ROOT / "config" / "rf_config.yaml").read_text())
+
+
+def _frag(bundle_id: int, index: int, total: int) -> Fragment:
+    return Fragment(bundle_id=bundle_id, frag_index=index, total_frags=total,
+                    payload_size=PAYLOAD_MAX, flags=0, data=bytes(PAYLOAD_MAX))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [dtn.time.time()]
+    monkeypatch.setattr(dtn.time, "time", lambda: now[0])
+    return now
+
+
+@pytest.fixture
+def lora_store(tmp_path):
+    return FragmentStore.from_config(tmp_path / "lora.db", _rf_config(), "lora")
+
+
 class TestPartialBundleRetention:
-    @pytest.mark.xfail(strict=True, reason=(
-        "G4: los bundles incompletos se purgan a los 900 s; un carrusel que "
-        "repite cada hora nunca completa el bundle"))
     def test_partial_bundle_survives_until_carousel_repeat(
-            self, fragmenter, frag_store, monkeypatch):
+            self, fragmenter, lora_store, clock):
         data = secrets.token_bytes(PAYLOAD_MAX * 4)
         real = _real(fragmenter.fragment(2, data))
-        start = dtn.time.time()
         for frag in real[:-1]:
-            frag_store.store(frag)
+            lora_store.store(frag)
         # Una hora después, el carrusel vuelve a emitir el bundle completo.
-        monkeypatch.setattr(dtn.time, "time", lambda: start + 3600.0)
-        frag_store.purge_timed_out()
-        frag_store.store(real[-1])
-        assert frag_store.is_complete(2)
+        clock[0] += 3600.0
+        lora_store.purge_timed_out()
+        lora_store.store(real[-1])
+        assert lora_store.is_complete(2)
+
+    def test_partial_bundle_expires_after_retention(self, lora_store, clock):
+        retention = _rf_config()["rf"]["lora"]["partial_bundles"]["retention_seconds"]
+        lora_store.store(_frag(9, 0, 2))
+        clock[0] += retention - 1
+        assert lora_store.purge_timed_out() == 0
+        clock[0] += 2
+        assert lora_store.purge_timed_out() == 1
+        assert lora_store.pending_bundles() == []
+
+    def test_retention_counts_from_first_fragment(self, lora_store, clock):
+        # Un emisor que gotea fragmentos no extiende la vida del parcial.
+        retention = _rf_config()["rf"]["lora"]["partial_bundles"]["retention_seconds"]
+        lora_store.store(_frag(9, 0, 3))
+        clock[0] += retention - 10
+        lora_store.store(_frag(9, 1, 3))
+        clock[0] += 20
+        lora_store.purge_timed_out()
+        assert lora_store.pending_bundles() == []
+
+    def test_retention_covers_max_bundle_at_duty_cycle(self):
+        # Tiempo en aire LoRa (Semtech AN1200.13) con CR 4/5, preámbulo de 8
+        # símbolos, cabecera explícita, CRC y sin LDRO. No incluye frames
+        # fantasma, que también consumen ciclo de trabajo.
+        lora = _rf_config()["rf"]["lora"]
+        sf, bw = lora["spreading_factor"], lora["bandwidth_khz"] * 1000
+        t_sym = (2 ** sf) / bw
+        n_payload = 8 + max(math.ceil((8 * FRAME_SIZE - 4 * sf + 28 + 16) / (4 * sf)) * 5, 0)
+        airtime = (8 + 4.25 + n_payload) * t_sym
+        gap = airtime / (lora["duty_cycle_percent"] / 100)
+        assert round(gap, 1) == 110.7                  # coincide con el comentario de DEFAULT_BUNDLE_TIMEOUT
+        assert lora["partial_bundles"]["retention_seconds"] >= MAX_FRAGMENTS * gap
+
+    def test_retention_within_dtn_ttl(self):
+        cfg = _rf_config()
+        assert cfg["rf"]["lora"]["partial_bundles"]["retention_seconds"] <= \
+            cfg["dtn"]["max_ttl_seconds"]
+
+    def test_storage_limit_holds_max_bundle(self):
+        pb = _rf_config()["rf"]["lora"]["partial_bundles"]
+        assert pb["max_bytes"] >= MAX_BUNDLE_STORAGE
+
+    def test_max_bundles_evicts_oldest_partial(self, tmp_path, clock):
+        store = FragmentStore(tmp_path / "s.db", bundle_timeout=3600.0, max_bundles=2)
+        for bid in (1, 2, 3):
+            store.store(_frag(bid, 0, 2))
+            clock[0] += 1
+        assert store.pending_bundles() == [2, 3]
+
+    def test_new_fragment_of_existing_bundle_does_not_evict(self, tmp_path, clock):
+        store = FragmentStore(tmp_path / "s.db", bundle_timeout=3600.0, max_bundles=2)
+        store.store(_frag(1, 0, 2))
+        clock[0] += 1
+        store.store(_frag(2, 0, 2))
+        clock[0] += 1
+        store.store(_frag(1, 1, 2))
+        assert store.pending_bundles() == [1, 2]
+        assert store.is_complete(1)
+
+    def test_max_bytes_evicts_oldest_but_never_own_bundle(self, tmp_path, clock):
+        store = FragmentStore(tmp_path / "s.db", bundle_timeout=3600.0,
+                              max_bytes=MAX_BUNDLE_STORAGE)
+        store.store(_frag(1, 0, 2))
+        clock[0] += 1
+        for i in range(MAX_FRAGMENTS):
+            assert store.store(_frag(2, i, MAX_FRAGMENTS))
+        assert store.pending_bundles() == [2]
+        assert store.is_complete(2)
+
+    def test_config_without_policy_rejected(self, tmp_path):
+        cfg = _rf_config()
+        del cfg["rf"]["lora"]["partial_bundles"]
+        with pytest.raises(ValueError, match="partial_bundles"):
+            FragmentStore.from_config(tmp_path / "x.db", cfg, "lora")
+
+    def test_config_retention_above_ttl_rejected(self, tmp_path):
+        cfg = _rf_config()
+        cfg["rf"]["lora"]["partial_bundles"]["retention_seconds"] = \
+            cfg["dtn"]["max_ttl_seconds"] + 1
+        with pytest.raises(ValueError, match="max_ttl_seconds"):
+            FragmentStore.from_config(tmp_path / "x.db", cfg, "lora")
+
+    @pytest.mark.parametrize("kwargs", [
+        {"max_bundles": 0}, {"max_bundles": True},
+        {"max_bytes": MAX_BUNDLE_STORAGE - 1},
+    ])
+    def test_invalid_limits_rejected(self, tmp_path, kwargs):
+        with pytest.raises(ValueError):
+            FragmentStore(tmp_path / "x.db", **kwargs)
 
     def test_control_default_timeout_value(self):
         assert DEFAULT_BUNDLE_TIMEOUT == 900.0
+
+    def test_control_default_store_still_purges_at_900s(self, frag_store, clock):
+        frag_store.store(_frag(4, 0, 2))
+        clock[0] += DEFAULT_BUNDLE_TIMEOUT + 1
+        assert frag_store.purge_timed_out() == 1
 
 
 # ---------------------------------------------------------------- G5

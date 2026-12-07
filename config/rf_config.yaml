@@ -21,6 +21,10 @@ rf:
     spreading_factor: 9
     bandwidth_khz: 125
     duty_cycle_percent: 1.0          # ISM compliance
+    partial_bundles:                 # retención de bundles incompletos (VTR-CONT-BCAST-000, G4)
+      retention_seconds: 43200       # 12 h desde el primer fragmento; 255 frames a 1 % tardan ≈ 7.8 h
+      max_bundles: 32                # al exceder, se elimina el parcial más antiguo (FIFO)
+      max_bytes: 2097152             # 2 MiB; mínimo 55 080 B (un bundle de capacidad máxima)
   ble:
     enabled: true
     mesh_role: relay                 # relay | leaf — ver topología BLE Mesh del proyecto
