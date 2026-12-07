@@ -202,3 +202,21 @@ class TestBoundsAndSizes:
     def test_data_bundle_id_range(self, keys):
         with pytest.raises(ValueError):
             _broadcast(keys, b"x", data_id=MANIFEST_FLAG)
+
+
+class TestFixedFragmentSize:
+    """H4-opt: tamaño fijo por defecto; lo firmado no cambia."""
+
+    def test_default_uses_full_fragments(self, keys):
+        frags = _broadcast(keys, secrets.token_bytes(5000))
+        for bid in {f.bundle_id for f in frags if not f.is_ghost}:
+            real = sorted((f for f in frags if f.bundle_id == bid and not f.is_ghost),
+                          key=lambda f: f.frag_index)
+            assert all(f.payload_size == PAYLOAD_MAX for f in real[:-1])
+
+    def test_random_sizes_still_supported(self, keys, store):
+        private, public = keys
+        payload = secrets.token_bytes(2000)
+        frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
+                                data_bundle_id=7, fragmenter=BundleFragmenter())
+        assert _run(BroadcastReceiver(public, store), _frames(frags)) == [payload]

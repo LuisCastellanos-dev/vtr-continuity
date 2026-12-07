@@ -43,7 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.broadcast import MANIFEST_FLAG, BroadcastReceiver, build_broadcast  # noqa: E402
-from core.dtn_fragmenter import FRAME_SIZE  # noqa: E402
+from core.dtn_fragmenter import FRAME_SIZE, BundleFragmenter  # noqa: E402
 from core.replay_state import ReplayStateStore  # noqa: E402
 from crypto_layer.vtrc_v2 import OVERHEAD_SIZE, generate_hybrid_keypair  # noqa: E402
 
@@ -82,6 +82,8 @@ def main() -> int:
     ap.add_argument("--baud", type=int, default=1200)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--keep-wav", type=Path, default=None)
+    ap.add_argument("--random-sizes", action="store_true",
+                    help="fragmentos de tamaño aleatorio 64-216 B (línea base de H4)")
     args = ap.parse_args()
 
     if shutil.which("minimodem") is None:
@@ -93,8 +95,9 @@ def main() -> int:
 
     private, public = generate_hybrid_keypair()
     payload = rng.randbytes(args.payload_size)
+    fragmenter = BundleFragmenter() if args.random_sizes else None
     frags = build_broadcast(payload, node_id=NODE, counter=1, private_key=private,
-                            data_bundle_id=1)
+                            data_bundle_id=1, fragmenter=fragmenter)
     n_manifest = sum(1 for f in frags if f.bundle_id & MANIFEST_FLAG and not f.is_ghost)
     n_data = sum(1 for f in frags if not f.bundle_id & MANIFEST_FLAG and not f.is_ghost)
     n_ghost = sum(1 for f in frags if f.is_ghost)
@@ -145,6 +148,7 @@ def main() -> int:
         "loss": args.loss,
         "noise": args.noise,
         "seed": args.seed,
+        "fragment_sizes": "random" if args.random_sizes else "fixed",
         "frame_bytes": FRAME_SIZE,
         "frames_per_cycle": {"manifest": n_manifest, "data": n_data, "ghost": n_ghost},
         "signature_overhead_bytes": OVERHEAD_SIZE,

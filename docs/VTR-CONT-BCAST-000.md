@@ -109,6 +109,17 @@ Nota sobre H4. El emisor fragmenta el payload tal cual y firma una sola vez un m
 
 Hallazgo: para objetos pequeños la firma híbrida domina el canal. Con 4 KiB, el manifiesto ocupa más frames que los datos (≈ 52 %), porque las firmas fijas suman 3 409 B y los fragmentos tienen tamaño aleatorio (64–216 B, ≈ 140 B en promedio). Con 16 KiB baja a ≈ 30 %. Opciones a medir antes de optimizar: agrupar varios objetos bajo un manifiesto, hashes truncados a 16 B, y fragmentos del manifiesto a tamaño fijo. Límites: el receptor guarda el reensamblado en memoria y acepta un solo emisor (G9 sigue abierta); sin FEC (G3), cada pérdida espera otra vuelta; el audio no es todavía una prueba de radio: el tiempo de aire real depende de la modulación y del ciclo de trabajo que se use.
 
+Nota sobre H4-opt (VTR-CONT-MANIFEST-OPT-001). Se estimaron las tres optimizaciones propuestas y se adoptó solo la que no toca lo que se firma: fragmentos de tamaño fijo (216 B) para manifiesto y datos, ahora el valor por defecto de `build_broadcast()`. No cambia el formato, las firmas, el manifiesto ni el antirreplay; la integridad sigue dependiendo del SHA-256 completo de cada fragmento y del payload, y de la firma híbrida. Mediciones por audio (minimodem, 1 200 baud, mismo script y semillas):
+
+| Payload | Frames por vuelta, aleatorio → fijo | Audio, aleatorio → fijo |
+|---|---|---|
+| 1 KiB | 31 → 22 | 78 s → 55 s (−29 %) |
+| 4 KiB | 63 → 39 | 158 s → 98 s (−38 %) |
+| 16 KiB | 167 → 104 | 419 s → 261 s (−38 %) |
+| 4 KiB, 10 % de pérdida, 10 semillas | — | media 305 s → 194 s (−36 %); entregado en 1–3 vueltas en ambos casos; SHA-256 coincide en las 20 corridas |
+
+Descartadas por ahora, con la estimación que lo justifica: hashes de 16 B ahorran solo 1–3 frames por objeto con fragmentos fijos y reducirían la resistencia del hash por fragmento, así que se mantienen los 32 B; agrupar varios objetos bajo un manifiesto ahorraría unos 16 frames por objeto adicional, pero exige identidad antirreplay por objeto y entrega independiente, y se evaluará cuando haya objetos pequeños frecuentes. Costo del cambio: el tamaño aleatorio dificultaba estimar el tamaño del payload contando frames; con tamaño fijo el número de frames lo revela con resolución de 216 B. Ocultar el tamaño queda a cargo de los frames fantasma (`GhostScheduler`), que siguen disponibles. `--random-sizes` en `scripts/audio_carousel.py` reproduce la línea base.
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -161,6 +172,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | H3 | `.vtrc` v2 (`crypto_layer/vtrc_v2.py`): suite declarada, Ed25519 + ML-DSA-65 sobre los bytes recibidos, ambas obligatorias; `admit_vtrc_v2()` | G12, G15 (v2) |
 | H4 | Manifiesto firmado y receptor de difusión (`core/broadcast.py`); carrusel por audio con minimodem (`scripts/audio_carousel.py`) | G7 (difusión) |
+| H4-opt | Fragmentos de tamaño fijo por defecto en difusión; −36 a −38 % de tiempo de aire medido | — |
 | P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nuevo formato de trama; manifiesto firmado con lista de hashes de fragmentos, que además amortiza el costo de firmas grandes en RF | G3, G7, G9, G13 |
 | P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio | Validación de la cadena |
 
