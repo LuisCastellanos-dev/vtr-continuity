@@ -10,6 +10,9 @@ actual todavía no cumple; las pruebas sin marca son controles.
   G10-b  quien tiene la llave simétrica puede volver a cifrar con otro counter
   G11    paquetes no autenticados mueven la ventana antirreplay (cerrada en P2.1)
   G12  el formato .vtrc no declara su suite criptográfica
+  G2   (medición P2.5) un receptor reiniciado acepta de nuevo tráfico capturado
+  G17  tras 10 o más frames perdidos seguidos el receptor rechaza para
+       siempre el tráfico legítimo (límite hacia adelante de ReplayWindow)
 
 Referencia: docs/VTR-CONT-BCAST-000.md §3.1
 
@@ -41,6 +44,18 @@ def link(tmp_path):
                          nonce_counter=NonceCounter(NODE, tmp_path / "nonce.db"))
     rx = CryptoTransport(signing_key, key, NODE, registry)
     return tx, rx
+
+
+@pytest.fixture
+def live(tmp_path):
+    """Como `link`, más una fábrica de receptores: crear uno nuevo con las
+    mismas llaves equivale a reiniciar el receptor."""
+    key = CryptoTransport.generate_symmetric_key()
+    signing_key = CryptoTransport.generate_keypair()
+    registry = NodeRegistry()
+    tx = CryptoTransport(signing_key, key, NODE, registry,
+                         nonce_counter=NonceCounter(NODE, tmp_path / "nonce.db"))
+    return tx, (lambda: CryptoTransport(signing_key, key, NODE, registry))
 
 
 # ---------------------------------------------------------------- G10
@@ -114,3 +129,61 @@ class TestCryptographicSuite:
         "romper el formato"))
     def test_bundle_declares_its_suite(self):
         assert "suite" in {f.name for f in dataclasses.fields(VtrcBundle)}
+
+
+# ---------------------------------------------------------------- G2 / G17 (P2.5)
+
+class TestLiveReplayAcrossRestart:
+    def test_control_replay_rejected_in_same_process(self, live):
+        tx, new_receiver = live
+        rx = new_receiver()
+        captured = [tx.pack({"v": i}) for i in range(5)]
+        assert all(rx.unpack(b).verified for b in captured)
+        assert not any(rx.unpack(b).verified for b in captured)
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "G2: ReplayWindow vive en memoria; tras reiniciar el receptor, todo "
+        "el tráfico capturado vuelve a aceptarse si se reinyecta en orden "
+        "ascendente"))
+    def test_replay_rejected_after_receiver_restart_end_to_end(self, live):
+        tx, new_receiver = live
+        rx = new_receiver()
+        captured = [tx.pack({"v": i}) for i in range(20)]
+        assert all(rx.unpack(b).verified for b in captured)
+        restarted = new_receiver()
+        assert not any(restarted.unpack(b).verified for b in captured)
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "G2: tras reiniciar, reinyectar un frame viejo fija la ventana en un "
+        "contador bajo y el límite hacia adelante rechaza después todo el "
+        "tráfico legítimo"))
+    def test_old_replay_after_restart_does_not_block_legit_traffic(self, live):
+        tx, new_receiver = live
+        old = tx.pack({"v": 0})
+        for i in range(20):
+            tx.pack({"v": i})                 # tráfico que el atacante no necesita
+        restarted = new_receiver()
+        restarted.unpack(old)
+        assert restarted.unpack(tx.pack({"v": "legit"})).verified is True
+
+
+class TestLiveReceiverRecoversFromLoss:
+    @staticmethod
+    def _after_loss(tx, rx, lost):
+        assert rx.unpack(tx.pack({"v": "first"})).verified is True
+        for i in range(lost):
+            tx.pack({"v": i})                 # frames que no llegaron
+        return [rx.unpack(tx.pack({"v": f"after-{i}"})).verified for i in range(5)]
+
+    def test_control_recovers_after_9_lost(self, link):
+        tx, rx = link
+        assert all(self._after_loss(tx, rx, 9))
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "G17: COUNTER_WINDOW_FORWARD=10 rechaza un contador más de 10 "
+        "posiciones adelante y la ventana nunca avanza; con 10 frames "
+        "perdidos seguidos el receptor rechaza para siempre el tráfico "
+        "legítimo"))
+    def test_recovers_after_10_lost(self, link):
+        tx, rx = link
+        assert all(self._after_loss(tx, rx, 10))

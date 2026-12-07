@@ -31,7 +31,7 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 | # | Brecha | Efecto en difusión | Prueba (P1) |
 |---|---|---|---|
 | G1 | `CounterVerificationStore` rechaza todo contador ≤ máximo visto | Un bundle legítimo tardío o desordenado se pierde como si fuera replay | `test_late_unseen_counter_accepted` |
-| G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado | `test_replay_rejected_after_receiver_restart` |
+| G2 | `ReplayWindow` solo guarda en memoria lo ya visto | Tras reiniciar el receptor, acepta otra vez un contador ya procesado; medido en P2.5: todo el tráfico capturado se reacepta, y reinyectar un frame viejo bloquea después el tráfico legítimo | `test_replay_rejected_after_receiver_restart`; de extremo a extremo en `test_contract_gaps.py` (P2.5) |
 | G3 | Sin corrección de errores (FEC) | Perder un fragmento impide reconstruir hasta la siguiente repetición | `test_bundle_completes_with_one_fragment_lost` |
 | G4 | Bundles incompletos se purgan a los 900 s | Un carrusel con periodo mayor nunca completa el bundle; además, a 1 % de ciclo de trabajo, 900 s alcanzan para unos 8 frames | `test_partial_bundle_survives_until_carousel_repeat` — **cerrada en P2.3** |
 | G5 | `dtn.max_bundle_size_kb: 1024` contra una capacidad de 255 × 216 B = 55 080 B; además, con el tamaño de fragmento aleatorio (64–216 B) la capacidad real dependía del azar (ver nota) | Lo declarado no cabe en el fragmentador, y entre 16 320 B y 55 080 B el mismo bundle podía fragmentarse o rechazarse | `test_declared_dtn_limit_fits_fragmenter` — **cerrada en P2.2** |
@@ -43,6 +43,29 @@ Clasificación: E0 (hipótesis de diseño) hasta que las pruebas de §4 pasen co
 Nota sobre G5 (P2.2). La prueba de P1 usaba un fragmentador con tamaño fijo de 216 B, por lo que no veía el efecto del tamaño aleatorio. Con la configuración de producción, un bundle de 255 × 64 = 16 320 B o menos siempre cabía; uno de 40 000 B se rechazaba siempre y uno de 35 000 B se aceptaba en cerca del 85 % de los intentos. P2.2 fija la capacidad en 255 × 216 = 55 080 B: el fragmentador rechaza de entrada lo que excede ese tamaño y, solo cuando lo que falta ya no cabría en los frames restantes, sube el tamaño mínimo del siguiente fragmento. En bundles pequeños el tamaño sigue siendo aleatorio. `dtn.max_bundle_size_kb` queda en 53 (54 272 B), el mayor valor en KB que cabe; `rf.sneakernet.bundle_max_size_mb` no pasa por el fragmentador y no cambia.
 
 Nota sobre G4 (P2.3). Con SF9, 125 kHz y 1 % de ciclo de trabajo, cada frame de 222 B ocupa unos 1.1 s en el aire y obliga a esperar 110.7 s antes del siguiente. Los 900 s por defecto solo alcanzan para unos 8 frames (1.1 a 1.7 KB), así que un bundle mayor no se completaba por LoRa ni siquiera sin pérdidas; un bundle de capacidad máxima (255 frames) tarda cerca de 7.8 h. P2.3 agrega `rf.lora.partial_bundles` con `retention_seconds` (12 h, contadas desde el primer fragmento, sin exceder `dtn.max_ttl_seconds`), `max_bundles` y `max_bytes`. Al llegar al límite se elimina el bundle parcial más antiguo (FIFO, como `storage.guardian`) y nunca el del fragmento que llega. `FragmentStore.from_config` falla si el transporte no declara su política. El valor por defecto de 900 s se conserva para quien construya el almacén sin configuración. Riesgo residual: mientras los fragmentos no estén autenticados (G7, G9), un emisor falso puede llenar el almacén y desplazar parciales legítimos; se resuelve en P3.
+
+Nota sobre G2 y G17 (P2.5, medición). `scripts/measure_live_replay.py` usa `CryptoTransport` de extremo a extremo; reiniciar el receptor equivale a crear uno nuevo con las mismas llaves. Resultados:
+
+| Medición | Resultado |
+|---|---|
+| M1. Replay de 20 frames en el mismo proceso | 0/20 aceptados |
+| M2. Replay de los 20 frames tras reiniciar, en orden ascendente | 20/20 aceptados |
+| M3. Tras reiniciar, el atacante reinyecta el frame con `counter=1`; después llegan 200 legítimos desde `counter=21` | 0/200 aceptados |
+| M4. 8 o 9 frames perdidos seguidos | 200/200 legítimos aceptados después |
+| M4. 10 u 11 frames perdidos seguidos | 0/200 legítimos aceptados después |
+
+M2 y M3 son G2: un reinicio expone todo el tráfico capturado y, además, permite a quien no tiene ninguna llave bloquear el enlace reinyectando un solo frame viejo. M4 es G17 y no requiere atacante: el comentario de `COUNTER_WINDOW_FORWARD` lo justifica como tolerancia a "clock drift", pero el contador no es un reloj, y una racha de pérdidas en LoRa lo supera. G17 hace que la única recuperación sea reiniciar, que reabre G2.
+
+Opciones para la decisión, sin implementar:
+
+| Brecha | Opción | Comentario |
+|---|---|---|
+| G17 | Quitar el límite hacia adelante y registrar los saltos grandes como anomalía, como Q-04 §3.4 | Desde P2.1 el contador está ligado al nonce autenticado; solo quien tiene la llave simétrica produce un contador lejano, y ese actor ya puede falsificar (G10-b). El límite no protege contra nadie más y sí bloquea el enlace |
+| G2 | A. Persistir la ventana por nodo con un piso no decreciente y falla explícita si el estado falta o está corrupto, reutilizando el diseño de Q-04 §3.4–§3.7 | Protege contra replay de terceros tras reinicio. Mientras G10-b siga abierto, no protege contra quien tiene la llave compartida |
+| G2 | B. Llaves de sesión nuevas en cada arranque | Requiere un intercambio con canal de retorno; no aplica a enlaces unidireccionales |
+| G2 | C. Aceptar G2 y deduplicar en la aplicación | Deja M3 (bloqueo con un frame viejo) sin resolver |
+
+Propuesta: corregir G17 sola en un paso corto (P2.5-b) y decidir G2 con la opción A como Q-06, después de aprobar Q-04 para reutilizar su diseño.
 
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
@@ -58,6 +81,7 @@ Encontradas al verificar que un paquete no autenticado no pueda modificar el est
 | G14 | Contratos antirreplay separados para USB y difusión (Q04-D1, opción A) | Un mismo `.vtrc` puede aceptarse una vez por cada camino; un bundle capturado de la radio puede entregarse por USB | Pendiente (P1-ter, Q04-T17); cierre con Q-04.1 |
 | G15 | `verify_bundle` reconstruye los metadatos desde el JSON parseado en lugar de usar los bytes recibidos | Variantes del mismo JSON (orden de claves, espacios, escapes, claves duplicadas) verifican con la misma firma: el formato es maleable en los metadatos | Pendiente (P1-ter) |
 | G16 | `.vtrc` admite `counter` hasta 2⁶⁴−1, pero `CounterVerificationStore` y `NonceCounter` lo guardan como `INTEGER` de SQLite con signo | Con `counter ≥ 2⁶³`, `check_and_record` lanza `OverflowError` en lugar de rechazar | Pendiente (P1-ter) |
+| G17 | `ReplayWindow` rechaza un contador más de `COUNTER_WINDOW_FORWARD` (10) posiciones adelante y en ese caso no avanza | Con 10 frames perdidos seguidos (≈ 18 min a 110.7 s por frame) el receptor rechaza para siempre el tráfico legítimo; solo se recupera reiniciándolo, lo que reabre G2 | `test_recovers_after_10_lost` (P2.5) |
 
 Pruebas en `core/tests/test_contract_gaps.py`, con el mismo esquema `xfail(strict=True)` y un control por brecha.
 
@@ -85,7 +109,9 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 (cerrada) |
 | P1-ter | Pruebas de brecha G14, G15 y G16, `xfail(strict=True)`, sin corrección | — |
 | P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
-| P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección | G2 (decisión) |
+| P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
+| P2.5-b | Quitar el límite hacia adelante de `ReplayWindow` (propuesta, pendiente de aprobación) | G17 |
+| Q-06 | Decisión sobre G2 en el transporte en vivo (propuesta: ventana persistente con el diseño de Q-04) | — |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | P2.7 | Firma que cubra `counter` y `node_id`, con la suite de Q-05; formato v2 | G10-b, G12 |
