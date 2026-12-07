@@ -67,6 +67,18 @@ Opciones para la decisión, sin implementar:
 
 Propuesta: corregir G17 sola en un paso corto (P2.5-b) y decidir G2 con la opción A como Q-06, después de aprobar Q-04 para reutilizar su diseño.
 
+Nota sobre G17 (P2.5-b). `ReplayWindow` ya no rechaza un contador autenticado por estar lejos hacia adelante: lo acepta, avanza la ventana y, si el salto supera `COUNTER_WINDOW_FORWARD`, lo registra como anomalía. El conjunto de contadores vistos se poda a `[last − window_back, last]`, así que la memoria no depende del tamaño del salto. Dos pruebas de `test_crypto_transport.py` exigían el rechazo del salto, es decir, fijaban G17; se reescribieron para exigir aceptación con anomalía y que lo que queda detrás de la ventana siga rechazado. Mediciones repetidas con `scripts/measure_live_replay.py`:
+
+| Medición | Antes (`4e999a9`) | Después (P2.5-b) |
+|---|---|---|
+| M0. Legítimos | 20/20 | 20/20 |
+| M1. Replay en el mismo proceso | 0/20 | 0/20 |
+| M2. Replay tras reiniciar | 20/20 | 20/20 (G2 sigue abierta; Q-06) |
+| M3. Legítimos tras reinyectar un frame viejo | 0/200 | 200/200 |
+| M4. 10 y 11 frames perdidos seguidos | 0/200 | 200/200 |
+
+Pruebas de aceptación G17-T01 a T10 en `TestForwardJumpContract` (`test_contract_gaps.py`): pérdidas de 10, 11, 100 y 1 000 frames; salto autenticado aceptado con anomalía; salto no autenticado rechazado con el estado intacto; replay dentro y detrás de la ventana rechazados; contador cerca de 2⁶⁴−1; salto a 2⁶³ con estado acotado. T10 son las pruebas de G10 y G11, que siguen pasando. Condición del revisor: mientras G10-b siga abierta, quien tenga la llave simétrica compartida puede adelantar la ventana a voluntad, así que la corrección no se aprueba para producción hasta cerrar G10-b.
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -81,7 +93,7 @@ Encontradas al verificar que un paquete no autenticado no pueda modificar el est
 | G14 | Contratos antirreplay separados para USB y difusión (Q04-D1, opción A) | Un mismo `.vtrc` puede aceptarse una vez por cada camino; un bundle capturado de la radio puede entregarse por USB | Se fija en P2.4 como Q04-T17: necesita `BroadcastReplayStore`, que aún no existe; cierre con Q-04.1 |
 | G15 | `verify_bundle` reconstruye los metadatos desde el JSON parseado en lugar de usar los bytes recibidos | Variantes del mismo JSON (orden de claves, espacios, escapes, claves duplicadas) verifican con la misma firma: el formato es maleable en los metadatos | `test_non_canonical_metadata_rejected` (P1-ter, cuatro variantes) |
 | G16 | `.vtrc` admite `counter` hasta 2⁶⁴−1, pero `CounterVerificationStore` y `NonceCounter` lo guardan como `INTEGER` de SQLite con signo | Con `counter ≥ 2⁶³`, `check_and_record` lanza `OverflowError` en lugar de rechazar | `test_out_of_range_counter_rejected_without_exception` (P1-ter, 2⁶³ y 2⁶⁴−1) |
-| G17 | `ReplayWindow` rechaza un contador más de `COUNTER_WINDOW_FORWARD` (10) posiciones adelante y en ese caso no avanza | Con 10 frames perdidos seguidos (≈ 18 min a 110.7 s por frame) el receptor rechaza para siempre el tráfico legítimo; solo se recupera reiniciándolo, lo que reabre G2 | `test_recovers_after_10_lost` (P2.5) |
+| G17 | `ReplayWindow` rechaza un contador más de `COUNTER_WINDOW_FORWARD` (10) posiciones adelante y en ese caso no avanza | Con 10 frames perdidos seguidos (≈ 18 min a 110.7 s por frame) el receptor rechaza para siempre el tráfico legítimo; solo se recupera reiniciándolo, lo que reabre G2 | `test_recovers_after_10_lost` — **cerrada en P2.5-b** (aprobada para pruebas; para producción, condicionada al cierre de G10-b) |
 
 Pruebas en `core/tests/test_contract_gaps.py`, con el mismo esquema `xfail(strict=True)` y un control por brecha.
 
@@ -110,7 +122,7 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P1-ter | Pruebas de brecha G15 y G16, `xfail(strict=True)`, sin corrección. G14 se fija en P2.4 (Q04-T17) | — |
 | P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
-| P2.5-b | Quitar el límite hacia adelante de `ReplayWindow` (propuesta, pendiente de aprobación) | G17 |
+| P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Para producción, condicionado a G10-b | G17 (cerrada) |
 | Q-06 | Decisión sobre G2 en el transporte en vivo (propuesta: ventana persistente con el diseño de Q-04) | — |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |

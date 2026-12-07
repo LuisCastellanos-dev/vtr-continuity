@@ -60,7 +60,12 @@ NONCE_SIZE = 24
 # ReplayWindow NO aplica al escenario sneakernet (ver VTR-ARCH-DECISIONS-001 Q-02).
 # Inter-frame gap: 110.7s.
 # BACK=5: tolera hasta 5 retransmisiones legítimas (~9.2 min de retraso)
-# FORWARD=10: tolera clock drift menor entre nodos en sesión activa (~18.4 min)
+# FORWARD=10: umbral de anomalía, no de rechazo (VTR-CONT-BCAST-000, G17,
+# P2.5-b). Un contador autenticado más de FORWARD posiciones adelante se
+# acepta y se registra en el log. Antes se rechazaba y la ventana no
+# avanzaba: con 10 frames perdidos seguidos el receptor rechazaba para
+# siempre el tráfico legítimo. El contador no es un reloj; un salto grande
+# es pérdida de frames, no deriva.
 # Valores originales (50/100) aceptaban 92/184 min — irrazonable para sesión en vivo.
 # Detectado como VS-007 en auditoría 2026-09-04 (vtr-research-future).
 COUNTER_WINDOW_BACK = 5
@@ -172,7 +177,20 @@ class NonceCounter:
 
 
 class ReplayWindow:
-    """Ventana de replay basada en counter monotónico."""
+    """
+    Ventana de replay basada en counter monotónico.
+
+    Acepta un counter no visto que no esté más de `window_back` posiciones
+    detrás del mayor aceptado. Un counter por delante se acepta siempre y
+    avanza la ventana; si salta más de `window_forward` posiciones se
+    registra como anomalía (G17). El conjunto de contadores vistos se poda
+    a [last - window_back, last], así que la memoria no depende del salto.
+
+    Solo debe recibir contadores ya autenticados: CryptoTransport.unpack()
+    la consulta después de descifrar, ligar el counter al nonce y verificar
+    la firma (P2.1). Mientras G10-b siga abierta, quien tenga la llave
+    simétrica compartida puede adelantar la ventana a voluntad.
+    """
 
     def __init__(
         self,
@@ -200,20 +218,24 @@ class ReplayWindow:
             return False
         with self._lock:
             last = self._last.get(node_id, 0)
-            if last > 0:
-                if counter < last - self._window_back:
-                    logger.warning("[replay] counter=%d muy antiguo (last=%d)", counter, last)
-                    return False
-                if counter > last + self._window_forward:
-                    logger.warning("[replay] counter=%d salto extremo (last=%d)", counter, last)
-                    return False
+            if last > 0 and counter < last - self._window_back:
+                logger.warning("[replay] counter=%d muy antiguo (last=%d)", counter, last)
+                return False
             seen = self._seen.setdefault(node_id, set())
             if counter in seen:
                 logger.warning("[replay] counter=%d ya procesado", counter)
                 return False
+            if last > 0 and counter > last + self._window_forward:
+                logger.warning(
+                    "[replay] anomalía: salto de %d contadores (last=%d, counter=%d); "
+                    "aceptado", counter - last, last, counter)
             seen.add(counter)
             if counter > last:
                 self._last[node_id] = counter
+                floor = counter - self._window_back
+                stale = [c for c in seen if c < floor]
+                for c in stale:
+                    seen.discard(c)
             if len(seen) > self._max_seen:
                 seen.discard(min(seen))
             return True

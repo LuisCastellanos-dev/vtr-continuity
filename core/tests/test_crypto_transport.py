@@ -4,7 +4,7 @@ core/tests/test_crypto_transport.py
 
 Tests funcionales:
   - NonceCounter: monotónico, persistido, no retrocede
-  - ReplayWindow: ventana, counter antiguo, salto extremo, duplicado
+  - ReplayWindow: ventana, counter antiguo, salto extremo (anomalía, G17), duplicado
   - NodeRegistry: registro, whitelist, duplicado con clave diferente
   - CryptoTransport: serialize, compress, sign, verify, encrypt, decrypt
   - Pipeline completo: pack → unpack
@@ -171,11 +171,15 @@ class TestReplayWindow:
         rw.check_and_record(node, 100)
         assert rw.check_and_record(node, 95) is True
 
-    def test_counter_salto_extremo_rechazado(self):
+    def test_counter_salto_extremo_aceptado_como_anomalia(self, caplog):
+        # Antes se rechazaba (G17, VTR-CONT-BCAST-000); desde P2.5-b se
+        # acepta y se registra como anomalía.
         rw = ReplayWindow(window_forward=100)
         node = secrets.token_bytes(32)
         rw.check_and_record(node, 1)
-        assert rw.check_and_record(node, 500) is False
+        with caplog.at_level("WARNING"):
+            assert rw.check_and_record(node, 500) is True
+        assert "anomalía" in caplog.text
 
     def test_counter_dentro_ventana_forward(self):
         rw = ReplayWindow(window_forward=100)
@@ -447,11 +451,15 @@ class TestPentesting:
         rw.check_and_record(node, 100)
         assert rw.check_and_record(node, 85) is False
 
-    def test_counter_salto_extremo_rechazado(self):
-        rw = ReplayWindow(window_forward=100)
+    def test_counter_salto_extremo_no_reabre_contadores_viejos(self):
+        # Antes: salto extremo rechazado (G17). Ahora se acepta, y lo que
+        # queda detrás de la ventana sigue rechazado.
+        rw = ReplayWindow(window_back=10, window_forward=100)
         node = secrets.token_bytes(32)
         rw.check_and_record(node, 1)
-        assert rw.check_and_record(node, 1000) is False
+        assert rw.check_and_record(node, 1000) is True
+        assert rw.check_and_record(node, 1) is False
+        assert rw.check_and_record(node, 989) is False
 
     def test_key_confusion_domain_prefix(self, transport, node_id):
         data = b"bundle de datos"
