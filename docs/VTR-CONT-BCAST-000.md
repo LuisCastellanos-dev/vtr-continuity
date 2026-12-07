@@ -55,6 +55,9 @@ Encontradas al verificar que un paquete no autenticado no pueda modificar el est
 | G11 | `unpack()` registra el `counter` antes de descifrar y verificar | Paquetes falsos con contadores crecientes desplazan la ventana; el siguiente paquete legítimo se rechaza por antiguo | `test_forged_packets_do_not_shift_window` — **cerrada en P2.1** |
 | G12 | `.vtrc` v1 fija la firma como Ed25519 de 64 bytes, sin identificador de suite | Cambiar de algoritmo obliga a romper el formato | `test_bundle_declares_its_suite` |
 | G13 | Presupuesto de firma en RF | Con 216 B útiles por trama, una firma ML-DSA-44 (2 420 B) ocupa 12 tramas y una ML-DSA-87 (4 627 B) 22; Ed25519 (64 B) cabe en una | Diseño |
+| G14 | Contratos antirreplay separados para USB y difusión (Q04-D1, opción A) | Un mismo `.vtrc` puede aceptarse una vez por cada camino; un bundle capturado de la radio puede entregarse por USB | Pendiente (P1-ter, Q04-T17); cierre con Q-04.1 |
+| G15 | `verify_bundle` reconstruye los metadatos desde el JSON parseado en lugar de usar los bytes recibidos | Variantes del mismo JSON (orden de claves, espacios, escapes, claves duplicadas) verifican con la misma firma: el formato es maleable en los metadatos | Pendiente (P1-ter) |
+| G16 | `.vtrc` admite `counter` hasta 2⁶⁴−1, pero `CounterVerificationStore` y `NonceCounter` lo guardan como `INTEGER` de SQLite con signo | Con `counter ≥ 2⁶³`, `check_and_record` lanza `OverflowError` en lugar de rechazar | Pendiente (P1-ter) |
 
 Pruebas en `core/tests/test_contract_gaps.py`, con el mismo esquema `xfail(strict=True)` y un control por brecha.
 
@@ -80,7 +83,8 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.1 | Descifrar, ligar el `counter` al nonce autenticado por el AEAD y verificar la firma antes de registrar el contador; sin cambio de formato | G10, G11 |
 | P2.2 | Capacidad determinista del fragmentador (55 080 B) y límite declarado alineado, con valores frontera | G5 (cerrada) |
 | P2.3 | Retención de parciales configurable por transporte, con límites de almacenamiento y expiración | G4 (cerrada) |
-| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), propuesta en `docs/VTR-ARCH-DECISIONS-002.md` (E0, pendiente de aprobación) | G1 |
+| P1-ter | Pruebas de brecha G14, G15 y G16, `xfail(strict=True)`, sin corrección | — |
+| P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección | G2 (decisión) |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
