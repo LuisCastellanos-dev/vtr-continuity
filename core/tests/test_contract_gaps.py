@@ -7,7 +7,8 @@ con xfail(strict=True) describe un comportamiento requerido que el código
 actual todavía no cumple; las pruebas sin marca son controles.
 
   G10    el counter de EncryptedBundle no está autenticado (cerrada en P2.1)
-  G10-b  quien tiene la llave simétrica puede volver a cifrar con otro counter
+  G10-b  quien tenía la llave simétrica podía volver a cifrar con otro
+         counter (cerrada en H2: la firma cubre node_id, counter y época)
   G11    paquetes no autenticados mueven la ventana antirreplay (cerrada en P2.1)
   G12  el formato .vtrc no declara su suite criptográfica
   G2   un receptor reiniciado aceptaba de nuevo tráfico capturado
@@ -109,11 +110,9 @@ class TestCounterBinding:
         assert rx.unpack(edited).verified is False
 
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G10-b: quien tiene la llave simétrica compartida puede volver a "
-        "cifrar un contenido firmado legítimo con un nonce y un counter "
-        "nuevos; la firma no cubre el counter (pendiente de Q-05 / P2.7)"))
     def test_reencrypted_replay_by_key_holder_rejected(self, link):
+        # G10-b, cerrada en H2: la firma cubre node_id, counter y la época
+        # de la llave de grupo.
         tx, rx = link
         bundle = tx.pack({"v": 1})
         assert rx.unpack(bundle).verified is True
@@ -124,6 +123,57 @@ class TestCounterBinding:
         replayed = dataclasses.replace(
             bundle, ciphertext=ciphertext, nonce=nonce, counter=new_counter)
         assert rx.unpack(replayed).verified is False
+
+
+class TestSignedFrameContext:
+    """H2: qué cubre la firma de cada frame."""
+
+    @staticmethod
+    def _reencrypt(box, compressed, counter, node_hash):
+        nonce = struct.pack(">Q", counter) + node_hash + secrets.token_bytes(8)
+        return box.encrypt(compressed, nonce=nonce).ciphertext, nonce
+
+    def test_member_cannot_reuse_other_nodes_content_with_new_counter(self, live):
+        # Q06-T14: un miembro del grupo toma un frame firmado por el nodo y
+        # lo vuelve a cifrar con un counter que el receptor no ha visto.
+        tx, new_receiver = live
+        rx = new_receiver()
+        frame = tx.pack({"v": "orig"})
+        compressed = tx.decrypt(frame.ciphertext, frame.nonce)
+        future = frame.counter + 50
+        ciphertext, nonce = self._reencrypt(tx._box, compressed, future, frame.nonce[8:16])
+        forged = dataclasses.replace(frame, ciphertext=ciphertext, nonce=nonce, counter=future)
+        assert rx.unpack(forged).verified is False
+        assert rx.unpack(frame).verified is True
+
+    def test_frame_signed_under_other_group_key_rejected(self, tmp_path):
+        signing_key = CryptoTransport.generate_keypair()
+        key_a = CryptoTransport.generate_symmetric_key()
+        key_b = CryptoTransport.generate_symmetric_key()
+        registry = NodeRegistry()
+        tx_a = CryptoTransport(signing_key, key_a, NODE, registry,
+                               nonce_counter=NonceCounter(NODE, tmp_path / "n.db"))
+        rx_b = CryptoTransport(signing_key, key_b, NODE, registry)
+        frame = tx_a.pack({"v": 1})
+        compressed = tx_a.decrypt(frame.ciphertext, frame.nonce)
+        # Quien tiene ambas llaves mueve el contenido firmado al grupo B.
+        ciphertext = rx_b._box.encrypt(compressed, nonce=frame.nonce).ciphertext
+        moved = dataclasses.replace(frame, ciphertext=ciphertext)
+        assert rx_b.unpack(moved).verified is False
+
+    def test_v1_signature_over_content_only_rejected(self, link):
+        # Sin degradación: una firma que solo cubre el contenido (formato
+        # anterior a H2) ya no verifica.
+        tx, rx = link
+        frame = tx.pack({"v": 1})
+        compressed = tx.decrypt(frame.ciphertext, frame.nonce)
+        v1 = dataclasses.replace(frame, signature=tx.sign(compressed))
+        assert rx.unpack(v1).verified is False
+
+    def test_control_legit_frames_still_verify(self, link):
+        tx, rx = link
+        frames = [tx.pack({"v": i}) for i in range(5)]
+        assert all(rx.unpack(f).verified for f in frames)
 
 
 # ---------------------------------------------------------------- G11

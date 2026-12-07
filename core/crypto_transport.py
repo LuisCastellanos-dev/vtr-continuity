@@ -5,7 +5,7 @@ core/crypto_transport.py
 Capa 1 del stack RF: serialización segura y cifrado de bundles LoRa.
 
 Pipeline corregido (vulnerabilidad cero):
-    [Evento] → Protobuf/JSON → LZ4 → Ed25519 → XChaCha20-Poly1305 → Padding → [UART]
+    [Evento] → Protobuf/JSON → LZ4 → Ed25519(contexto + contenido) → XSalsa20-Poly1305 → Padding → [UART]
 
 El padding va AL FINAL (después del cifrado) para evitar el length oracle
 sobre el contenido cifrado. El límite de 222 bytes aplica al frame completo.
@@ -61,6 +61,14 @@ MAX_PAYLOAD_BYTES = 180
 MAX_DECOMPRESSED_BYTES = 4096
 MAX_EXPANSION_RATIO = 20
 DOMAIN_PREFIX = b"VTR-DATA-v1:"
+
+# Contexto firmado de cada frame (H2, G10-b). La firma Ed25519 del nodo
+# cubre node_id, counter y la época de la llave de grupo además del
+# contenido, así que quien solo tiene la llave simétrica compartida ya no
+# puede volver a cifrar un contenido firmado con otro counter. El contenido
+# comprimido empieza con el magic de LZ4 (04 22 4D 18), así que no puede
+# confundirse con este prefijo.
+FRAME_CONTEXT_V2 = b"VTR-FRAME-v2:"
 NONCE_SIZE = 24
 # COUNTER_WINDOW_BACK y COUNTER_WINDOW_FORWARD derivados de parámetros de canal
 # SF9/BW125kHz/1% duty cycle — sesión RF en vivo exclusivamente.
@@ -289,7 +297,7 @@ class CryptoTransport:
     Capa 1 del stack RF VTR.
 
     Pipeline pack: serialize → compress → sign → encrypt → pad
-    Pipeline unpack: decrypt → bind counter to nonce → verify → check_replay
+    Pipeline unpack: decrypt → bind counter to nonce → verify (contexto + contenido) → check_replay
                      → decompress → deserialize
 
     El estado antirreplay solo se modifica después de que el paquete pasó
@@ -427,21 +435,24 @@ class CryptoTransport:
         except (nacl.exceptions.BadSignatureError, Exception):
             return False
 
-    def encrypt(self, data: bytes | None) -> tuple[bytes, bytes, int]:
-        """Cifra con XChaCha20-Poly1305 + nonce monotónico."""
+    def _next_nonce(self) -> tuple[bytes, int]:
+        if self._nonce_counter is not None:
+            return self._nonce_counter.next_nonce()
+        node_hash = self._node_id[:8].ljust(8, b'\x00')
+        counter_bytes = struct.pack(">Q", int(time.time() * 1000) % (2**64))
+        return counter_bytes + node_hash + secrets.token_bytes(8), 0
+
+    def encrypt(
+        self, data: bytes | None, _nonce: tuple[bytes, int] | None = None,
+    ) -> tuple[bytes, bytes, int]:
+        """Cifra con XSalsa20-Poly1305 (nacl.secret.SecretBox) + nonce monotónico."""
         if data is None:
             raise ValueError("data no puede ser None")
         if not isinstance(data, bytes):
             raise ValueError("data debe ser bytes")
         if len(data) == 0:
             raise ValueError("data no puede ser vacío")
-        if self._nonce_counter is not None:
-            nonce, counter = self._nonce_counter.next_nonce()
-        else:
-            node_hash = self._node_id[:8].ljust(8, b'\x00')
-            counter_bytes = struct.pack(">Q", int(time.time() * 1000) % (2**64))
-            nonce = counter_bytes + node_hash + secrets.token_bytes(8)
-            counter = 0
+        nonce, counter = _nonce if _nonce is not None else self._next_nonce()
         assert len(nonce) == NONCE_SIZE
         ciphertext = self._box.encrypt(data, nonce=nonce).ciphertext
         return ciphertext, nonce, counter
@@ -483,8 +494,9 @@ class CryptoTransport:
         """Pipeline completo: serialize → compress → sign → encrypt → pad."""
         serialized = self.serialize(event)
         compressed = self.compress(serialized)
-        signature = self.sign(compressed)
-        ciphertext, nonce, counter = self.encrypt(compressed)
+        nonce, counter = self._next_nonce()
+        signature = self.sign(self._frame_signing_input(self._node_id, counter, compressed))
+        ciphertext, nonce, counter = self.encrypt(compressed, _nonce=(nonce, counter))
         return EncryptedBundle(
             ciphertext=ciphertext,
             nonce=nonce,
@@ -495,7 +507,7 @@ class CryptoTransport:
         )
 
     def unpack(self, bundle: EncryptedBundle | None) -> DecryptedBundle:
-        """Pipeline completo: decrypt → bind → verify → replay_check → decompress → deserialize."""
+        """Pipeline completo: decrypt → bind → verify(contexto + contenido) → replay_check → decompress → deserialize."""
         if bundle is None:
             raise ValueError("bundle no puede ser None")
         rejected = DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
@@ -506,7 +518,8 @@ class CryptoTransport:
         if not self._counter_matches_nonce(bundle):
             logger.warning("[replay] counter=%s no coincide con el nonce autenticado", bundle.counter)
             return rejected
-        if not self.verify(compressed, bundle.signature, bundle.node_id):
+        if not self.verify(self._frame_signing_input(bundle.node_id, bundle.counter, compressed),
+                           bundle.signature, bundle.node_id):
             return rejected
         if not self._check_replay(bundle):
             return rejected
@@ -517,6 +530,14 @@ class CryptoTransport:
         except ValueError:
             return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
         return DecryptedBundle(payload=payload, node_id=bundle.node_id, counter=bundle.counter, verified=True)
+
+    def _frame_signing_input(self, node_id: bytes, counter: int, compressed: bytes) -> bytes:
+        """Bytes que firma el emisor: contexto del frame + contenido comprimido."""
+        return (FRAME_CONTEXT_V2
+                + struct.pack(">H", len(node_id)) + node_id
+                + struct.pack(">Q", counter)
+                + self._enc_epoch
+                + compressed)
 
     def _check_replay(self, bundle: EncryptedBundle) -> bool:
         if self._replay_store is None:

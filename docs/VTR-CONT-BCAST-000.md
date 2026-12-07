@@ -92,6 +92,8 @@ Nota sobre H1. Tras la reorientación aprobada (H1–H5), Q-04 y Q-06 quedan com
 
 Limitaciones registradas: sin `replay_store`, `CryptoTransport` sigue en memoria por compatibilidad con las pruebas existentes (un receptor real debe pasar el almacén); el tamaño de ventana de difusión (Q-04 §3.8) se fija en H4 con mediciones; G10-b sigue abierta (H2), así que en el transporte en vivo el contador sigue autenticado solo ante el grupo; custodia, recibos y recuperación por retos quedan diferidos; G14, G15, G16 y G18 siguen abiertas.
 
+Nota sobre H2. `pack()` obtiene el nonce y el `counter` antes de firmar, y el nodo firma `VTR-FRAME-v2:` ‖ `node_id` ‖ `counter` ‖ época de la llave de grupo ‖ contenido comprimido. `unpack()` verifica lo mismo. Quien solo tiene la llave simétrica compartida ya no puede volver a cifrar un contenido firmado con otro `counter` ni moverlo a otra llave de grupo, y una firma que solo cubre el contenido (formato anterior) se rechaza. Cambia el formato de firma de los frames en vivo; no hay consumidores desplegados (`CryptoTransport` solo se usa en pruebas). También se corrige la documentación del módulo: el cifrado es XSalsa20-Poly1305 (`nacl.secret.SecretBox`), no XChaCha20-Poly1305. Con G10-b cerrada se cumple la condición de producción de P2.5-b (G17).
+
 ### 3.1 Brechas en contratos compartidos por todos los transportes
 
 Encontradas al verificar que un paquete no autenticado no pueda modificar el estado antirreplay. No dependen de la difusión: afectan al transporte en vivo (`CryptoTransport`), que hoy solo se instancia en pruebas, y al formato `.vtrc`.
@@ -99,7 +101,7 @@ Encontradas al verificar que un paquete no autenticado no pueda modificar el est
 | # | Brecha | Efecto | Prueba (P1-bis) |
 |---|---|---|---|
 | G10 | La firma de `CryptoTransport` cubre solo el contenido; el `counter` de `EncryptedBundle` no está autenticado ni ligado al nonce | Un paquete repetido con el `counter` editado pasa la ventana y se acepta como válido | `test_replay_with_edited_counter_rejected` — **cerrada en P2.1** |
-| G10-b | La firma no cubre el `counter` | Quien tiene la llave simétrica compartida puede volver a cifrar un contenido firmado legítimo con un nonce y un `counter` nuevos | `test_reencrypted_replay_by_key_holder_rejected` |
+| G10-b | La firma no cubre el `counter` | Quien tiene la llave simétrica compartida puede volver a cifrar un contenido firmado legítimo con un nonce y un `counter` nuevos | `test_reencrypted_replay_by_key_holder_rejected` — **cerrada en H2** (la firma cubre `node_id`, `counter` y la época de la llave de grupo) |
 | G11 | `unpack()` registra el `counter` antes de descifrar y verificar | Paquetes falsos con contadores crecientes desplazan la ventana; el siguiente paquete legítimo se rechaza por antiguo | `test_forged_packets_do_not_shift_window` — **cerrada en P2.1** |
 | G12 | `.vtrc` v1 fija la firma como Ed25519 de 64 bytes, sin identificador de suite | Cambiar de algoritmo obliga a romper el formato | `test_bundle_declares_its_suite` |
 | G13 | Presupuesto de firma en RF | Con 216 B útiles por trama, una firma ML-DSA-44 (2 420 B) ocupa 12 tramas y una ML-DSA-87 (4 627 B) 22; Ed25519 (64 B) cabe en una | Diseño |
@@ -115,7 +117,7 @@ Invariantes que ningún transporte puede debilitar:
 | Invariante | Estado en `fc99a1f` |
 |---|---|
 | Verificar autenticidad antes de modificar el estado antirreplay | Se cumple desde P2.1 en `CryptoTransport` |
-| El contador está ligado criptográficamente al contenido o al nonce | Ligado al nonce desde P2.1; la firma todavía no lo cubre (G10-b) |
+| El contador está ligado criptográficamente al contenido o al nonce | Ligado al nonce desde P2.1 y cubierto por la firma del nodo desde H2 |
 | Si el estado antirreplay se corrompe, el receptor deja de aceptar y no reinicia la ventana en silencio | No definido |
 | El ámbito de la ventana es emisor autenticado + generación de llave | Solo `node_id` (G9) |
 | El objeto declara su suite criptográfica | No se cumple (G12) |
@@ -135,13 +137,14 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P1-ter | Pruebas de brecha G15 y G16, `xfail(strict=True)`, sin corrección. G14 se fija en P2.4 (Q04-T17) | — |
 | P2.4 | Sustituido por H1 | — |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
-| P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Para producción, condicionado a G10-b | G17 (cerrada) |
+| P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Condición de producción (cierre de G10-b) cumplida en H2 | G17 (cerrada) |
 | Q-06 | Historial; G2 se resolvió con H1 | — |
 | P1-quater | Prueba de brecha G18, `xfail(strict=True)` | — |
 | H1 | `ReplayStateStore` (`core/replay_state.py`): estado antirreplay persistente compartido por difusión y en vivo | G1, G2 (cerradas) |
+| H2 | Firma de `CryptoTransport` sobre contexto (`node_id`, `counter`, época de la llave de grupo) + contenido | G10-b (cerrada) |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
-| P2.7 | Firma que cubra `counter` y `node_id`, con la suite de Q-05; formato v2 | G10-b, G12 |
+| P2.7 | Suite declarada y formato `.vtrc` v2, con Ed25519 + ML-DSA-65 (H3) | G12, G15 |
 | P3 | Carrusel + FEC (Reed-Solomon sobre fragmentos) con nuevo formato de trama; manifiesto firmado con lista de hashes de fragmentos, que además amortiza el costo de firmas grandes en RF | G3, G7, G9, G13 |
 | P4 | VTR-CONT-RF-001: bundle modulado en audio (WAV, `minimodem`) entre dos equipos del laboratorio | Validación de la cadena |
 
