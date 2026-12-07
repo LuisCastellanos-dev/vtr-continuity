@@ -260,7 +260,13 @@ class CryptoTransport:
     Capa 1 del stack RF VTR.
 
     Pipeline pack: serialize → compress → sign → encrypt → pad
-    Pipeline unpack: check_replay → decrypt → verify → decompress → deserialize
+    Pipeline unpack: decrypt → bind counter to nonce → verify → check_replay
+                     → decompress → deserialize
+
+    El estado antirreplay solo se modifica después de que el paquete pasó
+    el descifrado autenticado, el contador declarado coincide con el que
+    lleva el nonce (autenticado por el AEAD) y la firma es válida
+    (VTR-CONT-BCAST-000, G10 y G11).
     """
 
     def __init__(
@@ -453,17 +459,21 @@ class CryptoTransport:
         )
 
     def unpack(self, bundle: EncryptedBundle | None) -> DecryptedBundle:
-        """Pipeline completo: replay_check → decrypt → verify → decompress → deserialize."""
+        """Pipeline completo: decrypt → bind → verify → replay_check → decompress → deserialize."""
         if bundle is None:
             raise ValueError("bundle no puede ser None")
-        if not self._replay.check_and_record(bundle.node_id, bundle.counter):
-            return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
+        rejected = DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
         try:
             compressed = self.decrypt(bundle.ciphertext, bundle.nonce)
         except ValueError:
-            return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
+            return rejected
+        if not self._counter_matches_nonce(bundle):
+            logger.warning("[replay] counter=%s no coincide con el nonce autenticado", bundle.counter)
+            return rejected
         if not self.verify(compressed, bundle.signature, bundle.node_id):
-            return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
+            return rejected
+        if not self._replay.check_and_record(bundle.node_id, bundle.counter):
+            return rejected
         try:
             decompressed = self.decompress(compressed)
             event = self.deserialize(decompressed)
@@ -471,6 +481,21 @@ class CryptoTransport:
         except ValueError:
             return DecryptedBundle(payload=b"", node_id=bundle.node_id, counter=bundle.counter, verified=False)
         return DecryptedBundle(payload=payload, node_id=bundle.node_id, counter=bundle.counter, verified=True)
+
+    @staticmethod
+    def _counter_matches_nonce(bundle: EncryptedBundle) -> bool:
+        """
+        Liga el counter declarado al nonce. El nonce (counter 8 B ‖ node_hash
+        8 B ‖ random 8 B, ver NonceCounter) ya fue autenticado por el AEAD al
+        descifrar; el campo counter de EncryptedBundle no lo está.
+        """
+        if not isinstance(bundle.counter, int) or isinstance(bundle.counter, bool):
+            return False
+        if not isinstance(bundle.node_id, bytes) or len(bundle.nonce) != NONCE_SIZE:
+            return False
+        nonce_counter = struct.unpack(">Q", bundle.nonce[:8])[0]
+        node_hash = bundle.node_id[:8].ljust(8, b"\x00")
+        return nonce_counter == bundle.counter and hmac.compare_digest(bundle.nonce[8:16], node_hash)
 
     @staticmethod
     def generate_keypair() -> nacl.signing.SigningKey:

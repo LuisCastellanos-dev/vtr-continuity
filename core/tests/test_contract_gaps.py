@@ -6,8 +6,9 @@ Mismo esquema que core/tests/test_broadcast_gaps.py: cada prueba marcada
 con xfail(strict=True) describe un comportamiento requerido que el código
 actual todavía no cumple; las pruebas sin marca son controles.
 
-  G10  el counter de EncryptedBundle no está autenticado
-  G11  paquetes no autenticados mueven la ventana antirreplay
+  G10    el counter de EncryptedBundle no está autenticado (cerrada en P2.1)
+  G10-b  quien tiene la llave simétrica puede volver a cifrar con otro counter
+  G11    paquetes no autenticados mueven la ventana antirreplay (cerrada en P2.1)
   G12  el formato .vtrc no declara su suite criptográfica
 
 Referencia: docs/VTR-CONT-BCAST-000.md §3.1
@@ -18,6 +19,8 @@ VTR — Vector Telemetry Research © 2026
 from __future__ import annotations
 
 import dataclasses
+import secrets
+import struct
 
 import pytest
 
@@ -49,16 +52,29 @@ class TestCounterBinding:
         assert rx.unpack(bundle).verified is True
         assert rx.unpack(bundle).verified is False
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G10: la firma cubre solo el contenido y nada liga el counter al "
-        "nonce; un paquete repetido con el counter editado pasa la ventana "
-        "antirreplay y se acepta como válido"))
     def test_replay_with_edited_counter_rejected(self, link):
         tx, rx = link
         bundle = tx.pack({"v": 1})
         assert rx.unpack(bundle).verified is True
         edited = dataclasses.replace(bundle, counter=bundle.counter + 1)
         assert rx.unpack(edited).verified is False
+
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "G10-b: quien tiene la llave simétrica compartida puede volver a "
+        "cifrar un contenido firmado legítimo con un nonce y un counter "
+        "nuevos; la firma no cubre el counter (pendiente de Q-05 / P2.7)"))
+    def test_reencrypted_replay_by_key_holder_rejected(self, link):
+        tx, rx = link
+        bundle = tx.pack({"v": 1})
+        assert rx.unpack(bundle).verified is True
+        compressed = tx.decrypt(bundle.ciphertext, bundle.nonce)
+        new_counter = bundle.counter + 1
+        nonce = struct.pack(">Q", new_counter) + bundle.nonce[8:16] + secrets.token_bytes(8)
+        ciphertext = tx._box.encrypt(compressed, nonce=nonce).ciphertext
+        replayed = dataclasses.replace(
+            bundle, ciphertext=ciphertext, nonce=nonce, counter=new_counter)
+        assert rx.unpack(replayed).verified is False
 
 
 # ---------------------------------------------------------------- G11
@@ -71,10 +87,6 @@ class TestVerifyBeforeRecord:
             good, ciphertext=b"\x00" * len(good.ciphertext), counter=good.counter + 10)
         assert rx.unpack(forged).verified is False
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "G11: unpack() registra el counter antes de descifrar y verificar; "
-        "paquetes falsos con counters crecientes desplazan la ventana y el "
-        "siguiente paquete legítimo se rechaza por antiguo"))
     def test_forged_packets_do_not_shift_window(self, link):
         tx, rx = link
         legit = [tx.pack({"v": i}) for i in range(2)]
