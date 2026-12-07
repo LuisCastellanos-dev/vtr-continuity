@@ -123,7 +123,8 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
 | P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Para producción, condicionado a G10-b | G17 (cerrada) |
-| Q-06 | Decisión sobre G2 en el transporte en vivo (propuesta: ventana persistente con el diseño de Q-04) | — |
+| Q-06 | Decisión sobre G2 en el transporte en vivo: `docs/VTR-ARCH-DECISIONS-003.md` (E0, en revisión) | — |
+| P2.5-c | `LiveReplayStore` sobre las primitivas de persistencia de P2.4; requiere Q-06 aprobada | G2 |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | P2.7 | Firma que cubra `counter` y `node_id`, con la suite de Q-05; formato v2 | G10-b, G12 |
