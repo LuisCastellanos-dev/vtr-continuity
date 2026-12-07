@@ -132,7 +132,7 @@ Mediciones por audio (4 KiB, 1 200 baud, 10 semillas por fila; tasa del manifies
 |---|---|---|---|
 | 0 % | 125.4 s* | 130.4 s | 1 en las 10 |
 | 5 % | 189.9 s* | 122.4 s | 1 en las 10 |
-| 10 % | 215.2 s* | 128.4 s | 1 en 9, 2 en 1 |
+| 10 % | 216.2 s (terminal de Luis, manifiesto 0.25) | 128.4 s (terminal de Luis) | 1 en 9, 2 en 1 |
 | 20 % | 300.0 s* | 165.6 s | 1 en 4, 2 en 6 |
 
 \* Manifiesto con FEC 0.5 en esas corridas. Frente a H4-opt (39 frames, 97.8 s en canal limpio) la FEC cuesta unos 13 frames más por vuelta en un canal sin pérdidas, y con 10 % de pérdida reduce el tiempo medio a la entrega de 194 s a 128 s. El SHA-256 coincidió en todas las corridas. `repair_ratio=0` desactiva la FEC de los datos para enlaces sin pérdidas; la del manifiesto se mantiene.
