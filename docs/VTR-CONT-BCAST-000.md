@@ -61,6 +61,7 @@ Opciones para la decisión, sin implementar:
 | Brecha | Opción | Comentario |
 |---|---|---|
 | G17 | Quitar el límite hacia adelante y registrar los saltos grandes como anomalía, como Q-04 §3.4 | Desde P2.1 el contador está ligado al nonce autenticado; solo quien tiene la llave simétrica produce un contador lejano, y ese actor ya puede falsificar (G10-b). El límite no protege contra nadie más y sí bloquea el enlace |
+| G18 | `CustodyManager.ack()` marca `ACKED` con `verify_hash` opcional; no existe ACK autenticado en el transporte | Un ACK falso o de otro miembro del grupo puede liberar una custodia y perder el dato | Pendiente (P1-quater); cierre en el camino de red con P2.5-c (Q-06 §3.7) |
 | G2 | A. Persistir la ventana por nodo con un piso no decreciente y falla explícita si el estado falta o está corrupto, reutilizando el diseño de Q-04 §3.4–§3.7 | Protege contra replay de terceros tras reinicio. Mientras G10-b siga abierto, no protege contra quien tiene la llave compartida |
 | G2 | B. Llaves de sesión nuevas en cada arranque | Requiere un intercambio con canal de retorno; no aplica a enlaces unidireccionales |
 | G2 | C. Aceptar G2 y deduplicar en la aplicación | Deja M3 (bloqueo con un frame viejo) sin resolver |
@@ -123,8 +124,9 @@ Las pruebas están en `core/tests/test_broadcast_gaps.py`, marcadas `xfail(stric
 | P2.4 | `BroadcastReplayStore`: ventana persistente e independiente de USB; decisión **Q-04, contratos antirreplay por transporte** (Q-02 intacta), `docs/VTR-ARCH-DECISIONS-002.md` rev. 2 (E0, pendiente de aprobación); requiere P1-ter | G1 |
 | P2.5 | Medir G2 de extremo a extremo con `CryptoTransport` antes de decidir una corrección. Hecho: `scripts/measure_live_replay.py`; encontró G17 | — (medición) |
 | P2.5-b | Quitar el límite hacia adelante de `ReplayWindow`; el umbral queda como indicador de anomalía. Para producción, condicionado a G10-b | G17 (cerrada) |
-| Q-06 | Decisión sobre G2 en el transporte en vivo: `docs/VTR-ARCH-DECISIONS-003.md` (E0, en revisión) | — |
-| P2.5-c | `LiveReplayStore` sobre las primitivas de persistencia de P2.4; requiere Q-06 aprobada | G2 |
+| Q-06 | Decisión sobre G2 en el transporte en vivo: `docs/VTR-ARCH-DECISIONS-003.md` rev. 2 (E0, en revisión) | — |
+| P1-quater | Prueba de brecha G18, `xfail(strict=True)` | — |
+| P2.5-c | `LiveReplayStore`, `custody_receipts` y ACK autenticado sobre las primitivas de P2.4; requiere Q-06 aprobada | G2, G18 (red) |
 | P2.6 | Estados de recepción (`EMITTED`, `RECEIVED`, `RECONSTRUCTED`, `VERIFIED`, `CONFIRMED` solo con canal de retorno) | G6 |
 | Q-05 | Decisión de agilidad criptográfica: suite, épocas, política contra degradación, renovación de evidencia. Debe aprobarse antes de P2.7 | — |
 | P2.7 | Firma que cubra `counter` y `node_id`, con la suite de Q-05; formato v2 | G10-b, G12 |
