@@ -419,8 +419,9 @@ conformidad.
 ## 9. Criterio de avance
 
 - **Aprobación arquitectónica:** cuando el revisor acepte esta revisión.
-- **Gate P2.4:** se abre con la aprobación y con las brechas G14, G15 y
-  G16 fijadas como pruebas `xfail(strict=True)` (P1-ter).
+- **Gate P2.4:** se abre con la aprobación y con las brechas G15 y G16
+  fijadas como pruebas `xfail(strict=True)` (P1-ter). G14 se fija dentro
+  de P2.4 como Q04-T17, porque su prueba necesita `BroadcastReplayStore`.
 - **Evidencia:** Q-04 pasa de E0 a la clasificación que corresponda solo
   con las pruebas de §5 en verde en CI. La prueba de corte de energía en
   hardware se reporta por separado.
@@ -430,4 +431,4 @@ conformidad.
 | Revisión | Cambios |
 |---|---|
 | 1 | Propuesta inicial |
-| 2 | Q04-R01: sin consulta previa a la firma. Q04-R02: modos `FRESH`/`DEGRADED`. Q04-R03: `floor` no decreciente. Q04-R04: rango del contador y digest canónico; corrige la afirmación sobre mirrors. Q04-R05: WAL + `FULL`, garantías por nivel, límites de `inbox`, `STORAGE_FULL`/`STORAGE_ERROR`. Q04-R06: cota formal de W, supuestos LoRa explícitos, W = 1024 como candidato. Q04-R07: estado de ámbito permanente, autoridad del registro. Q04-D1 → G14. Hechos verificados en código (§2): G15, G16. Estados de aprobación y evidencia separados |
+| 2 | P1-ter: G14 se fija en P2.4 (Q04-T17), G15 y G16 antes. Q04-R01: sin consulta previa a la firma. Q04-R02: modos `FRESH`/`DEGRADED`. Q04-R03: `floor` no decreciente. Q04-R04: rango del contador y digest canónico; corrige la afirmación sobre mirrors. Q04-R05: WAL + `FULL`, garantías por nivel, límites de `inbox`, `STORAGE_FULL`/`STORAGE_ERROR`. Q04-R06: cota formal de W, supuestos LoRa explícitos, W = 1024 como candidato. Q04-R07: estado de ámbito permanente, autoridad del registro. Q04-D1 → G14. Hechos verificados en código (§2): G15, G16. Estados de aprobación y evidencia separados |

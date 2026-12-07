@@ -13,6 +13,10 @@ actual todavía no cumple; las pruebas sin marca son controles.
   G2   (medición P2.5) un receptor reiniciado acepta de nuevo tráfico capturado
   G17  tras 10 o más frames perdidos seguidos el receptor rechaza para
        siempre el tráfico legítimo (límite hacia adelante de ReplayWindow)
+  G15  los metadatos de .vtrc son maleables: variantes equivalentes del
+       JSON verifican con la misma firma (P1-ter)
+  G16  CounterVerificationStore lanza OverflowError con counter >= 2**63
+       en lugar de rechazar (P1-ter)
 
 Referencia: docs/VTR-CONT-BCAST-000.md §3.1
 
@@ -29,7 +33,14 @@ import pytest
 
 from core.crypto_transport import CryptoTransport, NodeRegistry, NonceCounter
 from crypto_layer.ed25519_sign import generate_keypair
-from crypto_layer.vtrc_bundle import VtrcBundle, build_bundle, parse_bundle
+from crypto_layer import vtrc_bundle
+from crypto_layer.vtrc_bundle import (
+    CounterVerificationStore,
+    VtrcBundle,
+    build_bundle,
+    parse_bundle,
+    verify_bundle,
+)
 
 NODE = bytes.fromhex("0102030405060708")
 
@@ -187,3 +198,69 @@ class TestLiveReceiverRecoversFromLoss:
     def test_recovers_after_10_lost(self, link):
         tx, rx = link
         assert all(self._after_loss(tx, rx, 10))
+
+
+# ---------------------------------------------------------------- G15 (P1-ter)
+
+def _with_metadata_bytes(raw: bytes, metadata: bytes) -> bytes:
+    """Mismo bundle firmado con otros bytes de metadatos; la firma no cambia."""
+    hs = vtrc_bundle.HEADER_SIZE
+    fields = list(struct.unpack(
+        vtrc_bundle._HEADER_STRUCT_NO_SIG, raw[:hs - vtrc_bundle.SIGNATURE_SIZE]))
+    signature = raw[hs - vtrc_bundle.SIGNATURE_SIZE:hs]
+    payload = raw[hs:hs + fields[4]]
+    fields[5] = len(metadata)
+    return (struct.pack(vtrc_bundle._HEADER_STRUCT_NO_SIG, *fields)
+            + signature + payload + metadata)
+
+
+class TestMetadataMalleability:
+    @pytest.fixture
+    def signed(self):
+        private_key, public_key = generate_keypair()
+        raw = build_bundle(NODE, 5, b"payload", private_key,
+                           metadata={"a": 1, "b": "x"}, created_at_hint=1000.0)
+        return raw, public_key
+
+    def test_control_original_verifies(self, signed):
+        raw, public_key = signed
+        assert verify_bundle(raw, public_key) is True
+
+    def test_control_changed_metadata_content_rejected(self, signed):
+        raw, public_key = signed
+        assert verify_bundle(_with_metadata_bytes(raw, b'{"a":2,"b":"x"}'), public_key) is False
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "G15: verify_bundle vuelve a serializar el JSON parseado en lugar de "
+        "verificar los bytes recibidos; variantes equivalentes verifican con "
+        "la misma firma"))
+    @pytest.mark.parametrize("variant", [
+        b'{"b":"x","a":1}',
+        b'{ "a" : 1 , "b" : "x" }',
+        b'{"a":1,"b":"\\u0078"}',
+        b'{"a":1,"a":1,"b":"x"}',
+    ], ids=["orden", "espacios", "escape", "clave-duplicada"])
+    def test_non_canonical_metadata_rejected(self, signed, variant):
+        raw, public_key = signed
+        mutated = _with_metadata_bytes(raw, variant)
+        assert mutated != raw
+        assert verify_bundle(mutated, public_key) is False
+
+
+# ---------------------------------------------------------------- G16 (P1-ter)
+
+class TestCounterRepresentation:
+    @pytest.fixture
+    def store(self, tmp_path):
+        return CounterVerificationStore(db_path=tmp_path / "seen.db")
+
+    def test_control_max_signed_counter_accepted(self, store):
+        assert store.check_and_record(NODE, 2**63 - 1) is True
+
+    @pytest.mark.xfail(strict=True, raises=OverflowError, reason=(
+        "G16: .vtrc admite counter hasta 2**64-1 pero CounterVerificationStore "
+        "lo guarda como INTEGER de SQLite con signo y lanza OverflowError en "
+        "lugar de rechazar"))
+    @pytest.mark.parametrize("counter", [2**63, 2**64 - 1], ids=["2^63", "2^64-1"])
+    def test_out_of_range_counter_rejected_without_exception(self, store, counter):
+        assert store.check_and_record(NODE, counter) is False
